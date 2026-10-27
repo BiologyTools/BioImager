@@ -9,7 +9,6 @@ using OpenTK.Windowing.Common;
 using OpenTK.Windowing.Desktop;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using SkiaSharp;
-using SkiaSharp.Views.Gtk;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Application = System.Windows.Forms.Application;
@@ -33,7 +32,6 @@ namespace BioImager
         GLWindow window;
         SlideGLArea gl = new SlideGLArea();
         SlideRenderer slideRenderer;
-        private OverviewOverlayPanel overviewOverlay;
         ///Initializing the image viewer. */
         public ImageView(BioImage im, bool OpenWithOpenSlide = true)
         {
@@ -54,8 +52,6 @@ namespace BioImager
                 }
                 else
                     Initialize(im.file, im);
-                hScrollBar.Maximum = im.Resolutions[Level].SizeX;
-                vScrollBar.Maximum = im.Resolutions[Level].SizeY;
                 hScrollBar.Visible = true;
                 vScrollBar.Visible = true;
             }
@@ -63,8 +59,6 @@ namespace BioImager
             {
                 hScrollBar.Visible = false;
                 vScrollBar.Visible = false;
-                gl.Width += 18;
-                gl.Height += 18;
                 Tools.selectBoxSize = GetSelectBoxSize();
             }
             App.viewer = this;
@@ -72,14 +66,13 @@ namespace BioImager
             gl.Dock = DockStyle.Fill;
             viewpanel.Controls.Add(gl);
             AttachViewerInput(gl);
-            InitializeOverviewOverlay();
+            InitializeOverview();
             Dock = DockStyle.Fill;
             AddImage(im);
             UpdateRenderSurfaceMode();
             App.viewer = this;
             if (file == "" || file == null)
                 return;
-            SetCoordinate(0, 0, 0);
             InitGUI();
             MouseWheel += new System.Windows.Forms.MouseEventHandler(ImageView_MouseWheel);
             zBar.MouseWheel += new System.Windows.Forms.MouseEventHandler(ZTrackBar_MouseWheel);
@@ -132,10 +125,9 @@ namespace BioImager
             AttachViewerInput(viewpanel);
             InitGL();
             AttachViewerInput(gl);
-            InitializeOverviewOverlay();
+            InitializeOverview();
             Dock = DockStyle.Fill;
             App.viewer = this;
-            SetCoordinate(0, 0, 0);
             InitGUI();
             //Buf = image.GetBufByCoord(GetCoordinate());
             MouseWheel += new System.Windows.Forms.MouseEventHandler(ImageView_MouseWheel);
@@ -190,7 +182,7 @@ namespace BioImager
                 centerOnNextResize = false;
                 GoToImage(SelectedIndex);
             }
-            UpdateOverviewOverlay();
+            UpdateOverviewVisibility();
         }
 
         private void InitGL()
@@ -218,32 +210,12 @@ namespace BioImager
             });
         }
 
-        private void InitializeOverviewOverlay()
-        {
-            if (overviewOverlay != null)
-                return;
-
-            overviewOverlay = new OverviewOverlayPanel
-            {
-                Name = "overviewOverlay",
-                Location = new System.Drawing.Point(0, 0),
-                Size = new System.Drawing.Size(overview.Width, overview.Height),
-                Visible = false,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left,
-                BackColor = System.Drawing.Color.Transparent,
-            };
-            overviewOverlay.Paint += OverviewOverlay_Paint;
-            AttachViewerInput(overviewOverlay);
-            viewpanel.Controls.Add(overviewOverlay);
-            overviewOverlay.BringToFront();
-        }
-
         private void BringRenderSurfacesToFront()
         {
             if (gl.Parent == viewpanel)
                 gl.BringToFront();
-            if (overviewOverlay != null && overviewOverlay.Parent == viewpanel)
-                overviewOverlay.BringToFront();
+            if (overviewPanel != null && overviewPanel.Parent == viewpanel)
+                overviewPanel.BringToFront();
         }
 
         private void AttachViewerInput(Control surface)
@@ -349,10 +321,6 @@ namespace BioImager
         public bool init = false;
         private bool update = false;
         public List<BioImage> Images = new List<BioImage>();
-        private System.Drawing.Bitmap overviewPreviewBitmap;
-        private int overviewSourceWidth;
-        private int overviewSourceHeight;
-        private double overviewSourceResolution = 1.0;
         private bool centerOnNextResize;
         /// <summary>
         /// Called by SlideGLArea during the Skia rendering phase.
@@ -423,8 +391,9 @@ namespace BioImager
             get;
             set
             {
-                if (value >= 0 && Images.Count > 0)
+                if (value >= 0 && value < Images.Count)
                 {
+                    App.viewer = this;
                     field = value;
                     selectedIndex = field;
                     InitGUI();
@@ -458,6 +427,7 @@ namespace BioImager
         /// @param t time
         /// 
         /// @return The method is returning the value of the zBar.Value, cBar.Value, and tBar.Value.
+        private bool initializingCoordinates;
         public void SetCoordinate(int z, int c, int t)
         {
             if (IsDisposed)
@@ -476,12 +446,16 @@ namespace BioImager
             int targetC = Math.Clamp(c, cBar.Minimum, cBar.Maximum);
             int targetT = Math.Clamp(t, tBar.Minimum, tBar.Maximum);
 
+            initializingCoordinates = true;
             if (zBar.Value != targetZ)
                 zBar.Value = targetZ;
             if (cBar.Value != targetC)
                 cBar.Value = targetC;
             if (tBar.Value != targetT)
                 tBar.Value = targetT;
+            initializingCoordinates = false;
+            SelectedImage.Coordinate = new ZCT(targetZ, targetC, targetT);
+            UpdateView();
         }
         /// It returns the coordinate of the selected image
         /// 
@@ -500,6 +474,7 @@ namespace BioImager
         /// about the image.
         public void AddImage(BioImage im)
         {
+            ZCT initialCoordinate = new ZCT(im.Coordinate.Z, im.Coordinate.C, im.Coordinate.T);
             Images.Add(im);
             SelectedIndex = Images.Count - 1;
             centerOnNextResize = true;
@@ -513,8 +488,6 @@ namespace BioImager
                 Layers.Add(new Layer(im.PhysicalSizeX));
             if (im.isPyramidal)
             {
-                hScrollBar.Maximum = im.Resolutions[Level].SizeX;
-                vScrollBar.Maximum = im.Resolutions[Level].SizeY;
                 hScrollBar.Visible = true;
                 vScrollBar.Visible = true;
             }
@@ -522,11 +495,10 @@ namespace BioImager
             {
                 hScrollBar.Visible = false;
                 vScrollBar.Visible = false;
-                gl.Width += 18;
-                gl.Height += 18;
                 Tools.selectBoxSize = GetSelectBoxSize();
             }
             InitGUI();
+            SetCoordinate(initialCoordinate.Z, initialCoordinate.C, initialCoordinate.T);
             UpdateImages();
 
             GoToImage(Images.Count - 1);
@@ -548,160 +520,6 @@ namespace BioImager
         /// <summary>
         /// It takes a large image, resizes it to a small image, and then displays it.
         /// </summary>
-        private async void InitPreview()
-        {
-            if (SelectedImage == null)
-                return;
-            overviewPreviewBitmap?.Dispose();
-            overviewPreviewBitmap = null;
-            if (SelectedImage.Resolutions.Count == 0)
-            {
-                ShowOverview = false;
-                UpdateOverviewOverlay();
-                return;
-            }
-            int lev = GetPreviewLevel(SelectedImage);
-            int fullWidth = SelectedImage.Resolutions[0].SizeX;
-            int fullHeight = SelectedImage.Resolutions[0].SizeY;
-            double aspect = (double)fullWidth / Math.Max(1, fullHeight);
-            int overviewWidth = aspect >= 1.0
-                ? 120
-                : (int)Math.Max(1, Math.Round(120 * aspect));
-            int overviewHeight = aspect >= 1.0
-                ? (int)Math.Max(1, Math.Round(120 / aspect))
-                : 120;
-            overview = new Rectangle(0, 0, overviewWidth, overviewHeight);
-
-            ZCT coord = GetCoordinate();
-
-            byte[] bytes;
-            if (SelectedImage.Resolutions.Count == 1 && SelectedImage.Buffers.Count > 0)
-            {
-                using var sourceBitmap = ToSysBitmap(SelectedImage.Buffers[0]);
-                overviewPreviewBitmap = CreateScaledOverviewPreview(sourceBitmap, overviewWidth, overviewHeight);
-                ShowOverview = true;
-                UpdateOverviewOverlay();
-                return;
-            }
-            if (SelectedImage.Resolutions.Count == 1)
-            {
-                ShowOverview = false;
-                UpdateOverviewOverlay();
-                return;
-            }
-
-            var openSlideBase = SelectedImage.OpenSlideBase;
-            var slideBase = SelectedImage.SlideBase;
-            var sourceExtent = openSlideBase?.Schema?.Extent ?? slideBase?.Schema?.Extent;
-            if (!sourceExtent.HasValue || (openSlideBase == null && slideBase == null))
-                return;
-
-            if (openSlideBase != null)
-            {
-                int levelCount = openSlideBase.SlideImage.LevelCount;
-                if (levelCount <= 0)
-                    return;
-
-                int sourceLevel = levelCount - 1;
-                var sourceDim = openSlideBase.SlideImage.GetLevelDimension(sourceLevel);
-                int sourceWidth = (int)sourceDim.Width;
-                int sourceHeight = (int)sourceDim.Height;
-                if (sourceWidth <= 0 || sourceHeight <= 0)
-                    return;
-                var openSlideSliceInfo = new OpenSlideGTK.SliceInfo
-                {
-                    Extent = sourceExtent.Value,
-                    Resolution = Math.Max(sourceExtent.Value.Width / overviewWidth, sourceExtent.Value.Height / overviewHeight),
-                    Parame = new OpenSlideGTK.SliceParame
-                    {
-                        DstPixelWidth = overviewWidth,
-                        DstPixelHeight = overviewHeight,
-                    },
-                };
-                bytes = await Task.Run(() => openSlideBase.GetSlice(openSlideSliceInfo, coord, sourceLevel));
-                if (bytes == null)
-                    bytes = await Task.Run(() => openSlideBase.SlideImage.ReadRegion(sourceLevel, 0, 0, sourceWidth, sourceHeight));
-                if (bytes == null)
-                    return;
-                using var sourceBitmap = bytes.Length == overviewWidth * overviewHeight * 4 ||
-                    bytes.Length == overviewWidth * overviewHeight * 3 ||
-                    bytes.Length == overviewWidth * overviewHeight * 2 ||
-                    bytes.Length == overviewWidth * overviewHeight
-                    ? CreateOverviewPreview(bytes, overviewWidth, overviewHeight)
-                    : CreateOpenSlideOverviewPreview(bytes, sourceWidth, sourceHeight);
-                if (sourceBitmap == null)
-                    return;
-                overviewSourceWidth = sourceWidth;
-                overviewSourceHeight = sourceHeight;
-                overviewSourceResolution = Math.Max(1e-9, SelectedImage.GetUnitPerPixel(sourceLevel));
-                overviewPreviewBitmap = CreateScaledOverviewPreview(sourceBitmap, overviewWidth, overviewHeight);
-                ShowOverview = true;
-                UpdateOverviewOverlay();
-                return;
-            }
-            else if (slideBase != null)
-            {
-                int sourceWidth = Math.Max(1, SelectedImage.Resolutions[lev].SizeX);
-                int sourceHeight = Math.Max(1, SelectedImage.Resolutions[lev].SizeY);
-                int frameIndex = SelectedImage.GetFrameIndex(coord.Z, coord.C, coord.T);
-                bytes = await Task.Run(() => SelectedImage.GetTileBytesRaw(
-                    frameIndex,
-                    lev,
-                    0,
-                    0,
-                    sourceWidth,
-                    sourceHeight,
-                    coord).GetAwaiter().GetResult());
-                if (bytes != null && bytes.Length > 0)
-                {
-                    using var sourceBitmap = CreateOverviewPreview(bytes, sourceWidth, sourceHeight);
-                    if (sourceBitmap != null)
-                    {
-                        overviewSourceWidth = sourceWidth;
-                        overviewSourceHeight = sourceHeight;
-                        overviewSourceResolution = Math.Max(1e-9, SelectedImage.GetUnitPerPixel(lev));
-                        overviewPreviewBitmap = CreateScaledOverviewPreview(sourceBitmap, overviewWidth, overviewHeight);
-                        ShowOverview = true;
-                        UpdateOverviewOverlay();
-                        if (SelectedImage.isPyramidal)
-                            UpdateView();
-                        return;
-                    }
-                }
-
-                var slideSliceInfo = new BioLib.SliceInfo
-                {
-                    Extent = sourceExtent.Value,
-                    Resolution = SelectedImage.GetUnitPerPixel(lev),
-                    Coordinate = coord,
-                    Parame = new BioLib.SliceParame
-                    {
-                        DstPixelWidth = overviewWidth,
-                        DstPixelHeight = overviewHeight,
-                        Quality = 100,
-                    },
-                };
-                bytes = await Task.Run(() => slideBase.GetSlice(slideSliceInfo, new PointD(0, 0), new AForge.Size(overviewWidth, overviewHeight)));
-            }
-            else
-                return;
-            if (bytes == null)
-                return;
-            overviewSourceWidth = overviewWidth;
-            overviewSourceHeight = overviewHeight;
-            overviewSourceResolution = Math.Max(1e-9, SelectedImage.GetUnitPerPixel(lev));
-            overviewPreviewBitmap = CreateOverviewPreview(bytes, overviewWidth, overviewHeight);
-            if (overviewPreviewBitmap == null)
-            {
-                ShowOverview = false;
-                UpdateOverviewOverlay();
-                return;
-            }
-            ShowOverview = true;
-            UpdateOverviewOverlay();
-            if (SelectedImage.isPyramidal)
-                UpdateView();
-        }
 
         private static int GetPreviewLevel(BioImage image)
         {
@@ -713,50 +531,20 @@ namespace BioImager
                 : image.Resolutions.Count;
             return Math.Max(0, nativeLevelCount - 1);
         }
-        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-        public bool ShowOverview { get; set; }
         ///Declaring a variable called showControls and setting it to true. */
         private bool showControls = true;
         ///Setting the visibility of the trackBarPanel. */
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public bool ShowControls
         {
-            get { return trackBarPanel.Visible; }
+            get => showControls;
             set
             {
                 showControls = value;
-                if (!value)
-                {
-                    trackBarPanel.Hide();
-                    if (ShowStatus)
-                    {
-                        gl.Top = 25;
-                        gl.Height += 75;
-                    }
-                    else
-                    {
-                        gl.Top = 0;
-                        gl.Height += 75;
-                    }
-                    hideControlsToolStripMenuItem1.Text = "Show Controls";
-                }
-                else
-                {
-                    trackBarPanel.Show();
-                    if (ShowStatus)
-                    {
-                        gl.Top = 25;
-                        gl.Height -= 75;
-                    }
-                    else
-                    {
-                        gl.Top = 0;
-                        gl.Height += 75;
-                    }
-
-                    //panel.Anchor = AnchorStyles.Top | AnchorStyles.Right | AnchorStyles.Bottom | AnchorStyles.Left;
-                    hideControlsToolStripMenuItem1.Text = "Hide Controls";
-                }
+                trackBarPanel.Visible = value;
+                hideControlsToolStripMenuItem1.Text = value ? "Hide Controls" : "Show Controls";
+                showControlsToolStripMenuItem.Text = value ? "Hide Controls" : "Show Controls";
+                PerformLayout();
                 UpdateView();
             }
         }
@@ -766,26 +554,14 @@ namespace BioImager
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public bool ShowStatus
         {
-            get { return showStatus; }
+            get => showStatus;
             set
             {
-                showStatus = true;
-                if (!value)
-                {
-                    statusPanel.Hide();
-                    gl.Top = 0;
-                    gl.Height += 25;
-                    showControlsToolStripMenuItem.Visible = true;
-                    hideControlsToolStripMenuItem.Text = "Show Status";
-                }
-                else
-                {
-                    statusPanel.Show();
-                    statusPanel.Visible = value;
-                    gl.Top = 25;
-                    showControlsToolStripMenuItem.Visible = false;
-                    hideControlsToolStripMenuItem.Text = "Hide Status";
-                }
+                showStatus = value;
+                statusPanel.Visible = value;
+                hideControlsToolStripMenuItem.Text = value ? "Hide Status" : "Show Status";
+                PerformLayout();
+                UpdateView();
             }
         }
         /// <summary>
@@ -981,28 +757,6 @@ namespace BioImager
                     SelectedImage.Level = (int)value;
             }
         }
-        private void UpdateScrollBars()
-        {
-            double dsx = SelectedImage.OpenSlideBase.Schema.Resolutions[Level].UnitsPerPixel / Resolution;
-            hScrollBar.Maximum = (int)(SelectedImage.Resolutions[Level].SizeX * dsx);
-            vScrollBar.Maximum = (int)(SelectedImage.Resolutions[Level].SizeY * dsx);
-            if (PyramidalOrigin.X >= hScrollBar.Maximum)
-                hScrollBar.Maximum = (int)PyramidalOrigin.X;
-            if (PyramidalOrigin.Y >= vScrollBar.Maximum)
-                vScrollBar.Maximum = (int)PyramidalOrigin.Y;
-            try
-            {
-                hScrollBar.Value = (int)PyramidalOrigin.X;
-                vScrollBar.Value = (int)PyramidalOrigin.Y;
-                hScrollBar.Update();
-                vScrollBar.Update();
-            }
-            catch (Exception)
-            {
-
-            }
-
-        }
 
         /// <summary>
         /// Current level when viewing whole-slide and pyramidal images.
@@ -1047,23 +801,24 @@ namespace BioImager
         /// set it to 0."
         /// 
         /// The above function is called when the user changes the channel selection
+        private readonly bool[] rgbEnabled = { true, true, true };
+        private bool initializingRgbSelectors;
+        private BioImage rgbSelectorImage;
+
+        private int[] SelectedRgbChannels(BioImage image) => Enumerable.Range(0, 3)
+            .Select(i => rgbEnabled[i] ? image.rgbChannels[i] : -1).ToArray();
+
         public void UpdateRGBChannels()
         {
-            //Buf = image.GetBufByCoord(GetCoordinate());
-            if (channelBoxR.SelectedIndex == -1)
-                SelectedImage.rgbChannels[0] = 0;
-            else
-                SelectedImage.rgbChannels[1] = channelBoxR.SelectedIndex;
-            if (channelBoxG.SelectedIndex == -1)
-                SelectedImage.rgbChannels[1] = 0;
-            else
-                SelectedImage.rgbChannels[1] = channelBoxG.SelectedIndex;
-            if (channelBoxB.SelectedIndex == -1)
-                SelectedImage.rgbChannels[2] = 0;
-            else
-                SelectedImage.rgbChannels[2] = channelBoxB.SelectedIndex;
-
+            if (SelectedImage == null) return;
+            System.Windows.Forms.ComboBox[] boxes = { channelBoxR, channelBoxG, channelBoxB };
+            for (int i = 0; i < boxes.Length; i++)
+            {
+                rgbEnabled[i] = boxes[i].SelectedIndex > 0;
+                if (rgbEnabled[i]) SelectedImage.rgbChannels[i] = boxes[i].SelectedIndex - 1;
+            }
         }
+
         private bool timeEnabled = false;
         private int zfps;
         ///Setting the interval of the timer to the value of the fps. */
@@ -1120,49 +875,57 @@ namespace BioImager
         {
             if (SelectedImage == null)
                 return;
-            if (SelectedImage.Buffers.Count == 0)
-                return;
-            zBar.Maximum = SelectedImage.SizeZ - 1;
-
-            if (SelectedImage.Buffers[0].RGBChannelsCount == 3)
+            ZCT coordinate = new ZCT(SelectedImage.Coordinate.Z, SelectedImage.Coordinate.C, SelectedImage.Coordinate.T);
+            initializingCoordinates = true;
+            ZarrChannelView.InitializeChannels(SelectedImage);
+            zBar.Maximum = Math.Max(0, SelectedImage.SizeZ - 1);
+            if (!SelectedImage.IsZarrSource && SelectedImage.Buffers.Count > 0 && SelectedImage.Buffers[0].RGBChannelsCount == 3)
                 cBar.Maximum = 0;
             else
-                cBar.Maximum = SelectedImage.SizeC - 1;
+                cBar.Maximum = Math.Max(0, SelectedImage.SizeC - 1);
             if (SelectedImage.SizeT > 1)
             {
-                tBar.Maximum = SelectedImage.SizeT - 1;
+                tBar.Maximum = Math.Max(0, SelectedImage.SizeT - 1);
+                tBar.Enabled = true;
                 timeEnabled = true;
             }
             else
             {
                 tBar.Enabled = false;
                 timeEnabled = false;
-                tBar.Maximum = SelectedImage.SizeT - 1;
+                tBar.Maximum = Math.Max(0, SelectedImage.SizeT - 1);
             }
             //rgbPictureBox.Image = image.plane.GetBitmap();
             //we clear the channel comboboxes incase we have channels from previous loaded image.
+            bool sameImage = ReferenceEquals(rgbSelectorImage, SelectedImage);
+            rgbSelectorImage = SelectedImage;
+            bool[] previousEnabled = (bool[])rgbEnabled.Clone();
+            int[] previousChannels = (int[])SelectedImage.rgbChannels.Clone();
+            initializingRgbSelectors = true;
             channelBoxR.Items.Clear();
             channelBoxG.Items.Clear();
             channelBoxB.Items.Clear();
 
+            channelBoxR.Items.Add("");
+            channelBoxG.Items.Add("");
+            channelBoxB.Items.Add("");
             foreach (Channel ch in SelectedImage.Channels)
             {
                 channelBoxR.Items.Add(ch);
                 channelBoxG.Items.Add(ch);
                 channelBoxB.Items.Add(ch);
             }
-            if (SelectedImage.Channels.Count > 2)
-            {
-                channelBoxR.SelectedIndex = 0;
-                channelBoxG.SelectedIndex = 1;
-                channelBoxB.SelectedIndex = 2;
-            }
-            else
-            if (SelectedImage.Channels.Count == 2)
-            {
-                channelBoxR.SelectedIndex = 0;
-                channelBoxG.SelectedIndex = 1;
-            }
+            System.Windows.Forms.ComboBox[] rgbBoxes = { channelBoxR, channelBoxG, channelBoxB };
+            int count = SelectedImage.Channels.Count;
+            for (int i = 0; i < rgbBoxes.Length; i++)
+                rgbBoxes[i].SelectedIndex = count == 0 || (sameImage && !previousEnabled[i]) ? 0 :
+                    (sameImage ? Math.Clamp(previousChannels[i], 0, count - 1) : (i < count ? i : 0)) + 1;
+            initializingRgbSelectors = false;
+            zBar.Value = Math.Clamp(coordinate.Z, zBar.Minimum, zBar.Maximum);
+            cBar.Value = Math.Clamp(coordinate.C, cBar.Minimum, cBar.Maximum);
+            tBar.Value = Math.Clamp(coordinate.T, tBar.Minimum, tBar.Maximum);
+            SelectedImage.Coordinate = new ZCT(zBar.Value, cBar.Value, tBar.Value);
+            initializingCoordinates = false;
             UpdateRGBChannels();
 
             init = true;
@@ -1223,7 +986,7 @@ namespace BioImager
             {
                 RefreshPyramidalOverlayTexture();
                 gl.Invalidate();
-                overviewOverlay?.Invalidate();
+                overviewPanel.Invalidate();
             }
             else
                 viewpanel.Invalidate();
@@ -1233,42 +996,27 @@ namespace BioImager
         /// @return The statusLabel.Text is being returned.
         public void UpdateStatus()
         {
-            if (SelectedImage == null)
+            BioImage image = OverviewSelectedImage;
+            if (image == null)
                 return;
-            string res = "";
-            if (SelectedImage.Type == BioImage.ImageType.well)
-                res = "Well:" + SelectedImage.Level;
-            else if (SelectedImage.isPyramidal)
-            {
-                res = "Res.:" + Resolution + " Level:" + Level;
-            }
-            if (Mode == ViewMode.RGBImage)
-            {
-                if (timeEnabled)
-                {
-                    statusLabel.Text = (zBar.Value + 1) + "/" + (zBar.Maximum + 1) + ", " + (tBar.Value + 1) + "/" + (tBar.Maximum + 1) + ", " +
-                        mousePoint + mouseColor + ", " + SelectedImage.Buffers[0].PixelFormat.ToString() + ", (" + -Origin.X + ", " + -Origin.Y + "), (" + SelectedImage.Volume.Location.X + ", " + SelectedImage.Volume.Location.Y + ") " + res;
-                }
-                else
-                {
-                    statusLabel.Text = (zBar.Value + 1) + "/" + (cBar.Maximum + 1) + ", " + mousePoint + mouseColor + ", " + SelectedImage.Buffers[0].PixelFormat.ToString()
-                        + ", (" + -Origin.X + ", " + -Origin.Y + "), (" + SelectedImage.Volume.Location.X + ", " + SelectedImage.Volume.Location.Y + ") " + res;
-                }
-
-            }
-            else
-            {
-                if (SelectedImage.isPyramidal)
-                {
-                    statusLabel.Text = (zBar.Value + 1).ToString() + "/" + (zBar.Maximum + 1).ToString() + ", " + (cBar.Value + 1).ToString() + "/" + (cBar.Maximum + 1).ToString() + ", " + (tBar.Value + 1) + "/" + (tBar.Maximum + 1) + ", " + mousePoint + mouseColor + ", " +
-                        SelectedImage.Resolutions[Level].PixelFormat.ToString() + ", Origin: (" + PyramidalOrigin.X + ", " + PyramidalOrigin.Y + "), " + res;
-                }
-                else
-                {
-                    statusLabel.Text = (zBar.Value + 1) + "/" + (zBar.Maximum + 1) + ", " + (cBar.Value + 1) + "/" + (cBar.Maximum + 1) + ", " + (tBar.Value + 1) + "/" + (tBar.Maximum + 1) + ", " + mousePoint + mouseColor + ", " +
-                       SelectedImage.Resolutions[Level].PixelFormat.ToString() + ", Origin: (" + -Origin.X + ", " + -Origin.Y + "), " + res;
-                }
-            }
+            string res = image.Type == BioImage.ImageType.well
+                ? $"Well:{image.Level}"
+                : image.isPyramidal ? $"Res.:{image.Resolution:G4} Level:{image.Level}" : "";
+            string pixelFormat = image.Buffers.Count > 0
+                ? image.Buffers[0].PixelFormat.ToString()
+                : image.Resolutions.Count > 0
+                    ? image.Resolutions[Math.Clamp(image.Level, 0, image.Resolutions.Count - 1)].PixelFormat.ToString()
+                    : "";
+            string position = image.isPyramidal
+                ? $"({image.PyramidalOrigin.X:0.##}, {image.PyramidalOrigin.Y:0.##})"
+                : $"({-Origin.X:0.##}, {-Origin.Y:0.##})";
+            string location = $"({image.Volume.Location.X:0.##}, {image.Volume.Location.Y:0.##})";
+            string plane = $"{zBar.Value + 1}/{zBar.Maximum + 1}";
+            if (Mode != ViewMode.RGBImage)
+                plane += $", {cBar.Value + 1}/{cBar.Maximum + 1}";
+            if (timeEnabled)
+                plane += $", {tBar.Value + 1}/{tBar.Maximum + 1}";
+            statusLabel.Text = $"{plane}, {mousePoint}{mouseColor}, {pixelFormat}, Origin: {position}, {location} {res}";
         }
         /// If hardware acceleration is enabled, render the frame. Otherwise, invalidate the picture
         /// box.
@@ -1282,11 +1030,13 @@ namespace BioImager
             if (refreshImages)
                 UpdateImages();
             UpdateRenderSurfaceMode();
+            UpdateScrollBars();
+            overviewPanel.Invalidate();
             if (SelectedImage != null && UsesSlideRenderer(SelectedImage))
             {
                 RefreshPyramidalOverlayTexture();
                 gl.Invalidate();
-                overviewOverlay?.Invalidate();
+                overviewPanel.Invalidate();
             }
             else
                 viewpanel.Invalidate();
@@ -1615,7 +1365,7 @@ namespace BioImager
             if (update)
             {
                 gl.Invalidate();
-                overviewOverlay?.Invalidate();
+                overviewPanel.Invalidate();
             }
         }
         bool updating = false;
@@ -1623,57 +1373,154 @@ namespace BioImager
         /// coordinates, and then converts it to a bitmap
         /// 
         /// @return A Bitmap
-        public async void UpdateImages()
+        private int zarrRgbRequest;
+        public async void UpdateImages(bool updatePyramidal = true)
         {
             if (SelectedImage == null)
                 return;
-            if (UsesSlideRenderer(SelectedImage) && gl.Width > 1 && gl.Height > 1)
+            App.channelsTool?.RefreshHistogram();
+            UpdateRenderSurfaceMode();
+            if (UsesSlideRenderer(SelectedImage))
             {
+                InitPreview();
+                if (!updatePyramidal || gl.Width <= 1 || gl.Height <= 1)
+                    return;
                 SelectedImage.PyramidalOrigin = PyramidalOrigin;
                 SelectedImage.PyramidalSize = new AForge.Size(gl.Width, gl.Height);
-                if (slideRenderer == null)
-                    slideRenderer = new SlideRenderer(gl);
-                if (SelectedImage.SlideBase != null)
+
+                // Use the new renderer - no more ReadPixels!
+                BindSlideRendererSource(SelectedImage);
+                try
                 {
-                    if (!slideRenderer.IsSource(SelectedImage.SlideBase))
-                        slideRenderer.SetSource(SelectedImage.SlideBase);
+                    BioImage? directZarr = null;
+                    int[]? directZarrChannels = null;
+                    if (SelectedImage.IsZarrSource)
+                    {
+                        if (Mode == ViewMode.RGBImage)
+                        {
+                            directZarr = SelectedImage;
+                            directZarrChannels = SelectedRgbChannels(SelectedImage);
+                        }
+                        else if (Mode == ViewMode.Filtered)
+                        {
+                            // Use the same direct, coordinate-aware Zarr reader as
+                            // RGB mode. Repeating the selected channel produces the
+                            // expected grayscale Filtered view and avoids the legacy
+                            // buffered plane path that could remain stuck on Z=0.
+                            int channel = Math.Clamp(GetCoordinate().C, 0,
+                                Math.Max(0, SelectedImage.SizeC - 1));
+                            directZarr = SelectedImage;
+                            directZarrChannels = new[] { channel, channel, channel };
+                        }
+                    }
+
+                    await slideRenderer.UpdateViewAsync(
+                        PyramidalOrigin,
+                        gl.Width,
+                        gl.Height,
+                        Resolution,
+                        GetCoordinate(),
+                        directZarr,
+                        Mode == ViewMode.RGBImage ? SelectedRgbChannels(SelectedImage) : directZarrChannels
+                    );
                 }
-                else if (SelectedImage.OpenSlideBase != null)
+                catch (Exception ex)
                 {
-                    if (!slideRenderer.IsSource(SelectedImage.OpenSlideBase))
-                        slideRenderer.SetSource(SelectedImage.OpenSlideBase);
+                    System.Diagnostics.Trace.WriteLine($"Could not update slide view: {ex}");
                 }
-                _ = slideRenderer.UpdateViewAsync(
-                    PyramidalOrigin,
-                    gl.Width,
-                    gl.Height,
-                    Resolution,
-                    GetCoordinate()
-                );
-                Bitmaps.Clear();
-                SelectedImage.Buffers.Clear();
-                UpdateRenderSurfaceMode();
                 RefreshPyramidalOverlayTexture();
+                UpdateScrollBars();
+                // Pyramidal images are drawn from tiles, not the full-plane buffers below.
                 return;
+            }
+
+            if (SelectedImage.IsZarrSource &&
+                (Mode == ViewMode.RGBImage || Mode == ViewMode.Filtered) &&
+                Images.Count == 1 && SelectedImage.levels?.Count > 0)
+            {
+                var image = SelectedImage;
+                var requestedMode = Mode;
+                int request = ++zarrRgbRequest;
+                int width = image.Buffers[0].SizeX, height = image.Buffers[0].SizeY;
+                try
+                {
+                    int[] channels;
+                    if (requestedMode == ViewMode.RGBImage)
+                    {
+                        channels = SelectedRgbChannels(image);
+                    }
+                    else
+                    {
+                        int channel = Math.Clamp(GetCoordinate().C, 0,
+                            Math.Max(0, image.SizeC - 1));
+                        channels = new[] { channel, channel, channel };
+                    }
+
+                    byte[] rgba = await ZarrChannelView.ReadRgbTileAsync(image, 0, 0, 0, width, height,
+                        GetCoordinate(), channels);
+                    if (request != zarrRgbRequest || SelectedImage != image || Mode != requestedMode)
+                        return;
+                    var frame = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    var data = frame.LockBits(new System.Drawing.Rectangle(0, 0, width, height),
+                        System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        for (int i = 0; i < rgba.Length; i += 4)
+                            (rgba[i], rgba[i + 2]) = (rgba[i + 2], rgba[i]);
+                        for (int row = 0; row < height; row++)
+                            Marshal.Copy(rgba, row * width * 4, IntPtr.Add(data.Scan0, row * data.Stride), width * 4);
+                    }
+                    finally { frame.UnlockBits(data); }
+                    foreach (var old in Bitmaps) old?.Dispose();
+                    Bitmaps.Clear();
+                    Bitmaps.Add(frame);
+                    update = true;
+                    UpdateRegularOverview();
+                    InvalidateView();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Trace.WriteLine($"Could not render Zarr RGB channels: {ex.Message}");
+                }
+                return;
+            }
+
+            // AForge's filters copy from unmanaged pixel pointers. Missing or disposed
+            // buffers have a null pointer, so keep the last frame until pixels are available.
+            foreach (BioImage image in Images)
+            {
+                int index = image.GetFrameIndex(zBar.Value, cBar.Value, tBar.Value);
+                bool unavailable = index < 0 || index >= image.Buffers.Count;
+                if (!unavailable)
+                {
+                    var buffers = Mode == ViewMode.Filtered || Mode == ViewMode.Raw
+                        ? new[] { image.Buffers[index] }
+                        : image.Buffers.AsEnumerable();
+                    unavailable = buffers.Any(buffer =>
+                        buffer == null || buffer.Bytes == null || buffer.Bytes.Length == 0);
+                }
+                if (unavailable)
+                {
+                    System.Diagnostics.Trace.WriteLine($"Image pixels are unavailable: {image.ID}");
+                    return;
+                }
             }
             for (int i = 0; i < Bitmaps.Count; i++)
             {
-                if (Bitmaps[i] == null)
-                    continue;
                 Bitmaps[i].Dispose();
                 Bitmaps[i] = null;
             }
             Bitmaps.Clear();
-            /*
             if (zBar.Maximum != SelectedImage.SizeZ - 1 || tBar.Maximum != SelectedImage.SizeT - 1)
             {
                 InitGUI();
             }
-            */
+
             int bi = 0;
             foreach (BioImage b in Images)
             {
-                b.PyramidalOrigin = PyramidalOrigin;
+                if (b.isPyramidal)
+                    b.PyramidalOrigin = PyramidalOrigin;
                 b.PyramidalSize = new AForge.Size(gl.Width, gl.Height);
                 ZCT coords = new ZCT(zBar.Value, cBar.Value, tBar.Value);
                 Bitmap bitmap = null;
@@ -1685,7 +1532,18 @@ namespace BioImager
                 }
                 else if (Mode == ViewMode.RGBImage)
                 {
-                    bitmap = b.GetRGBBitmap(coords, b.RChannel.RangeR, b.GChannel.RangeG, b.BChannel.RangeB);
+                    if (b.Buffers[0].RGBChannelsCount == 1)
+                    {
+                        var planes = new Bitmap[3];
+                        for (int color = 0; color < 3; color++)
+                        {
+                            int channel = Math.Clamp(b.rgbChannels[color], 0, b.SizeC - 1);
+                            planes[2 - color] = b.Buffers[b.GetFrameIndex(coords.Z, channel, coords.T)];
+                        }
+                        bitmap = Bitmap.GetRGBBitmap(planes, b.RChannel.RangeR, b.GChannel.RangeG, b.BChannel.RangeB);
+                    }
+                    else
+                        bitmap = b.GetRGBBitmap(coords, b.RChannel.RangeR, b.GChannel.RangeG, b.BChannel.RangeB);
                 }
                 else if (Mode == ViewMode.Raw)
                 {
@@ -1695,22 +1553,26 @@ namespace BioImager
                 {
                     bitmap = b.GetEmission(coords, b.RChannel.RangeR, b.GChannel.RangeG, b.BChannel.RangeB);
                 }
-                Bitmaps.Add(ToSysBitmap(bitmap));
+                var display = ToSysBitmap(bitmap);
+                if (Mode == ViewMode.RGBImage)
+                    MaskRgbComponents(display, rgbEnabled);
+                Bitmaps.Add(display);
                 bi++;
             }
+            UpdateRegularOverview();
             update = true;
-            UpdateRenderSurfaceMode();
-            if (SelectedImage != null && SelectedImage.isPyramidal)
-                RefreshPyramidalOverlayTexture();
-            viewpanel.Invalidate();
+            InvalidateView();
         }
 
         private void UpdateRenderSurfaceMode()
         {
             if (SelectedImage == null)
             {
-                if (overviewOverlay != null)
-                    overviewOverlay.Visible = false;
+                hScrollBar.Visible = false;
+                vScrollBar.Visible = false;
+                PerformLayout();
+                if (overviewPanel != null)
+                    overviewPanel.Visible = false;
                 return;
             }
 
@@ -1730,7 +1592,10 @@ namespace BioImager
                     viewpanel.Controls.Remove(gl);
                 gl.ClearOverlayBitmap();
             }
-            UpdateOverviewOverlay();
+            hScrollBar.Visible = UsesSlideRenderer(SelectedImage);
+            vScrollBar.Visible = UsesSlideRenderer(SelectedImage);
+            PerformLayout();
+            UpdateOverviewVisibility();
         }
         bool drawing = false;
         public void RemoveImage(int i)
@@ -1775,9 +1640,10 @@ namespace BioImager
         /// @return The index of the selected item in the ComboBox.
         private void channelBoxR_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (channelBoxR.SelectedIndex == -1)
+            if (initializingRgbSelectors || SelectedImage == null || channelBoxR.SelectedIndex == -1)
                 return;
-            SelectedImage.rgbChannels[0] = channelBoxR.SelectedIndex;
+            rgbEnabled[0] = channelBoxR.SelectedIndex > 0;
+            if (rgbEnabled[0]) SelectedImage.rgbChannels[0] = channelBoxR.SelectedIndex - 1;
             update = true;
             UpdateView();
         }
@@ -1790,9 +1656,10 @@ namespace BioImager
         /// @return The index of the selected item in the ComboBox.
         private void channelBoxG_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (channelBoxG.SelectedIndex == -1)
+            if (initializingRgbSelectors || SelectedImage == null || channelBoxG.SelectedIndex == -1)
                 return;
-            SelectedImage.rgbChannels[1] = channelBoxG.SelectedIndex;
+            rgbEnabled[1] = channelBoxG.SelectedIndex > 0;
+            if (rgbEnabled[1]) SelectedImage.rgbChannels[1] = channelBoxG.SelectedIndex - 1;
             update = true;
             UpdateView();
         }
@@ -1805,9 +1672,10 @@ namespace BioImager
         /// @return The selected index of the channelBoxB ComboBox.
         private void channelBoxB_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (channelBoxB.SelectedIndex == -1)
+            if (initializingRgbSelectors || SelectedImage == null || channelBoxB.SelectedIndex == -1)
                 return;
-            SelectedImage.rgbChannels[2] = channelBoxB.SelectedIndex;
+            rgbEnabled[2] = channelBoxB.SelectedIndex > 0;
+            if (rgbEnabled[2]) SelectedImage.rgbChannels[2] = channelBoxB.SelectedIndex - 1;
             update = true;
             UpdateView();
         }
@@ -1820,25 +1688,7 @@ namespace BioImager
         /// @param EventArgs 
         private void showControlsToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            if (trackBarPanel.Visible)
-            {
-                trackBarPanel.Hide();
-                trackBarPanel.Height = 0;
-                Application.DoEvents();
-                gl.Height += 75;
-                showControlsToolStripMenuItem.Text = "Show Controls";
-                gl.Dock = DockStyle.Fill;
-            }
-            else
-            {
-                trackBarPanel.Show();
-                gl.Height -= 75;
-                Application.DoEvents();
-                trackBarPanel.Height = 75;
-                showControlsToolStripMenuItem.Text = "Hide Controls";
-                gl.Dock = DockStyle.Fill;
-            }
-
+            ShowControls = !ShowControls;
         }
         /// If the playZToolStripMenuItem is checked, we stop the timer, otherwise we start the timer
         /// 
@@ -2060,48 +1910,49 @@ namespace BioImager
         /// @param e the mouse event
         private void ImageView_MouseWheel(object sender, System.Windows.Forms.MouseEventArgs e)
         {
+            if (e is HandledMouseEventArgs handled && handled.Handled)
+                return;
+            var source = sender as System.Windows.Forms.Control ?? this;
+            System.Drawing.Point cursor = source.Parent == viewpanel
+                ? new System.Drawing.Point(source.Left + e.X, source.Top + e.Y)
+                : viewpanel.PointToClient(source.PointToScreen(e.Location));
+            if (e.Delta == 0 || !viewpanel.ClientRectangle.Contains(cursor) || Images.Count == 0)
+                return;
+
+            App.viewer = this;
             Plugins.ScrollEvent(sender, e);
-            if (SelectedImage != null)
-                if (SelectedImage.isPyramidal)
-                {
-                    if (Ctrl)
-                    {
-                        ZoomPyramidalAt(e.Location, e.Delta > 0 ? 0.95 : 1.05);
-                        return;
-                    }
-                }
-            float dx = Scale.Width / 50;
-            float dy = Scale.Height / 50;
-            if (Ctrl)
+            if (e is HandledMouseEventArgs wheel)
             {
-                float dsx = dSize.Width / 50;
-                float dsy = dSize.Height / 50;
-                if (e.Delta > 0)
-                {
-                    Scale = new SizeF(Scale.Width + dx, Scale.Height + dy);
-                    dSize.Width += dsx;
-                    dSize.Height += dsy;
-                }
-                else
-                {
-                    Scale = new SizeF(Scale.Width - dx, Scale.Height - dy);
-                    dSize.Width -= dsx;
-                    dSize.Height -= dsy;
-                }
-                UpdateView();
-            }
-            else
-            if (e.Delta > 0)
-            {
-                if (zBar.Value + 1 <= zBar.Maximum)
-                    zBar.Value += 1;
-            }
-            else
-            {
-                if (zBar.Value - 1 >= zBar.Minimum)
-                    zBar.Value -= 1;
+                if (wheel.Handled)
+                    return;
+                // Prevent a canvas event from bubbling up and zooming a second time.
+                wheel.Handled = true;
             }
 
+            const double minZoom = 0.000001;
+            const double maxZoom = 1000000;
+            double factor = Math.Pow(1.2, e.Delta / 120.0);
+            PointD anchor = ImageToViewSpace(cursor.X, cursor.Y);
+            if (SelectedImage.isPyramidal)
+            {
+                // Resolution is world units per screen pixel, so zooming in reduces it.
+                Resolution = Math.Clamp(Resolution / factor, minZoom, maxZoom);
+                PyramidalOrigin = new PointD(anchor.X - cursor.X * Resolution,
+                    anchor.Y - cursor.Y * Resolution);
+                Tools.selectBoxSize = (float)(ROI.selectBoxSize * Resolution);
+                UpdateImages();
+            }
+            else
+            {
+                // Clamp the common factor to preserve the X/Y scale ratio.
+                factor = Math.Clamp(factor,
+                    minZoom / Math.Min(Scale.Width, Scale.Height),
+                    maxZoom / Math.Max(Scale.Width, Scale.Height));
+                Scale = new SizeF((float)(Scale.Width * factor), (float)(Scale.Height * factor));
+                PointD shifted = ImageToViewSpace(cursor.X, cursor.Y);
+                Origin = new PointD(Origin.X + shifted.X - anchor.X, Origin.Y + shifted.Y - anchor.Y);
+            }
+            UpdateView();
         }
 
         private void ZoomPyramidalAt(System.Drawing.Point mouseLocation, double zoomFactor)
@@ -2267,11 +2118,10 @@ namespace BioImager
         /// @return The value of the ZBar.Value is being returned.
         private void zBar_ValueChanged(object sender, EventArgs e)
         {
-            if (SelectedImage == null)
+            if (initializingCoordinates || SelectedImage == null)
                 return;
             SelectedImage.Coordinate = new ZCT(zBar.Value, SelectedImage.Coordinate.C, SelectedImage.Coordinate.T);
             update = true;
-            UpdateImage();
             UpdateView();
         }
         /// When the time bar is changed, the image's coordinate is changed to the new time value
@@ -2282,11 +2132,10 @@ namespace BioImager
         /// @return The image is being returned.
         private void timeBar_ValueChanged(object sender, EventArgs e)
         {
-            if (SelectedImage == null)
+            if (initializingCoordinates || SelectedImage == null)
                 return;
             SelectedImage.Coordinate = new ZCT(SelectedImage.Coordinate.Z, SelectedImage.Coordinate.C, tBar.Value);
             update = true;
-            UpdateImage();
             UpdateView();
         }
         /// When the value of the cBar is changed, the coordinate of the selected image is changed to the
@@ -2298,11 +2147,10 @@ namespace BioImager
         /// @return The value of the slider.
         private void cBar_ValueChanged(object sender, EventArgs e)
         {
-            if (SelectedImage == null)
+            if (initializingCoordinates || SelectedImage == null)
                 return;
             SelectedImage.Coordinate = new ZCT(SelectedImage.Coordinate.Z, cBar.Value, SelectedImage.Coordinate.T);
             update = true;
-            UpdateImage();
             UpdateView();
         }
 
@@ -2804,411 +2652,6 @@ namespace BioImager
             Render(e.Graphics);
         }
 
-        private void UpdateOverviewOverlay()
-        {
-            if (overviewOverlay == null)
-                return;
-
-            overviewOverlay.Location = new System.Drawing.Point(0, 0);
-            overviewOverlay.Size = new System.Drawing.Size(overview.Width, overview.Height);
-            overviewOverlay.Visible = SelectedImage != null && ShowOverview && overviewPreviewBitmap != null;
-            if (overviewOverlay.Visible)
-            {
-                overviewOverlay.BringToFront();
-                overviewOverlay.Invalidate();
-            }
-        }
-
-        private void OverviewOverlay_Paint(object sender, PaintEventArgs e)
-        {
-            DrawOverview(e.Graphics);
-        }
-
-        private bool TryHandleOverviewInteraction(System.Drawing.Point location, MouseButtons buttons)
-        {
-            if (SelectedImage == null || !ShowOverview || overviewOverlay == null || overviewPreviewBitmap == null)
-                return false;
-            if ((buttons & MouseButtons.Left) != MouseButtons.Left)
-                return false;
-            if (!overviewOverlay.ClientRectangle.Contains(location))
-                return false;
-
-            int previewWidth = Math.Max(1, overviewOverlay.ClientSize.Width);
-            int previewHeight = Math.Max(1, overviewOverlay.ClientSize.Height);
-            if (SelectedImage.isPyramidal)
-            {
-                if (SelectedImage.Resolutions.Count == 0)
-                    return false;
-
-                double imageWorldWidth = GetOverviewSourceWorldWidth();
-                double imageWorldHeight = GetOverviewSourceWorldHeight();
-                if (imageWorldWidth <= 0 || imageWorldHeight <= 0)
-                    return false;
-
-                double centerX = ((double)location.X / previewWidth) * imageWorldWidth;
-                double centerY = ((double)location.Y / previewHeight) * imageWorldHeight;
-                double visibleWidth = Math.Max(1, GetEffectiveViewWidth()) * Resolution;
-                double visibleHeight = Math.Max(1, GetEffectiveViewHeight()) * Resolution;
-
-                PyramidalOrigin = new PointD(
-                    centerX - (visibleWidth / 2.0),
-                    centerY - (visibleHeight / 2.0));
-            }
-            else
-            {
-                var volume = SelectedImage.Volume;
-                if (volume.Width <= 0 || volume.Height <= 0)
-                    return false;
-                double dx = volume.Location.X + ((double)location.X / previewWidth) * volume.Width;
-                double dy = volume.Location.Y + ((double)location.Y / previewHeight) * volume.Height;
-                Origin = new PointD(-dx, -dy);
-            }
-            UpdateView();
-            return true;
-        }
-
-        private void DrawOverview(System.Drawing.Graphics g)
-        {
-            if (SelectedImage == null || !ShowOverview || overviewPreviewBitmap == null)
-                return;
-
-            g.ResetTransform();
-            g.DrawImage(overviewPreviewBitmap, new System.Drawing.Rectangle(0, 0, overview.Width, overview.Height));
-
-            g.DrawRectangle(Pens.Gray, overview.X, overview.Y, overview.Width, overview.Height);
-            if (SelectedImage.isPyramidal)
-            {
-                if (SelectedImage.Resolutions.Count > 0)
-                {
-                    double imageWorldWidth = GetOverviewSourceWorldWidth();
-                    double imageWorldHeight = GetOverviewSourceWorldHeight();
-                    if (imageWorldWidth > 0 && imageWorldHeight > 0)
-                    {
-                        double visibleLeft = PyramidalOrigin.X;
-                        double visibleTop = PyramidalOrigin.Y;
-                        double visibleRight = visibleLeft + (GetEffectiveViewWidth() * Resolution);
-                        double visibleBottom = visibleTop + (GetEffectiveViewHeight() * Resolution);
-
-                        float ovScaleX = (float)overview.Width / (float)imageWorldWidth;
-                        float ovScaleY = (float)overview.Height / (float)imageWorldHeight;
-
-                        float ovX = (float)(visibleLeft * ovScaleX);
-                        float ovY = (float)(visibleTop * ovScaleY);
-                        float ovW = (float)((visibleRight - visibleLeft) * ovScaleX);
-                        float ovH = (float)((visibleBottom - visibleTop) * ovScaleY);
-
-                        float rectLeft = Math.Max(0, ovX);
-                        float rectTop = Math.Max(0, ovY);
-                        float rectRight = Math.Min((float)overview.Width, ovX + ovW);
-                        float rectBottom = Math.Min((float)overview.Height, ovY + ovH);
-
-                        if (rectRight > rectLeft && rectBottom > rectTop)
-                            g.DrawRectangle(Pens.Red, rectLeft, rectTop, rectRight - rectLeft, rectBottom - rectTop);
-                    }
-                }
-            }
-            else
-            {
-                var volume = SelectedImage.Volume;
-                if (volume.Width > 0 && volume.Height > 0)
-                {
-                    double visibleWidth = Math.Abs(ToViewW(ViewWidth));
-                    double visibleHeight = Math.Abs(ToViewH(ViewHeight));
-                    double left = (-Origin.X) - (visibleWidth / 2.0);
-                    double top = (-Origin.Y) - (visibleHeight / 2.0);
-                    double scaleX = overview.Width / volume.Width;
-                    double scaleY = overview.Height / volume.Height;
-                    float dx = (float)((left - volume.Location.X) * scaleX);
-                    float dy = (float)((top - volume.Location.Y) * scaleY);
-                    float dw = Math.Max(1f, (float)(visibleWidth * scaleX));
-                    float dh = Math.Max(1f, (float)(visibleHeight * scaleY));
-                    g.DrawRectangle(Pens.Red, dx, dy, dw, dh);
-                }
-            }
-            g.ResetTransform();
-        }
-
-        private double GetOverviewSourceWorldWidth()
-        {
-            if (overviewSourceWidth > 0 && overviewSourceResolution > 0)
-                return overviewSourceWidth * overviewSourceResolution;
-            if (SelectedImage?.Resolutions.Count > 0)
-                return SelectedImage.Resolutions[0].SizeX * Math.Max(1e-9, SelectedImage.Resolutions[0].PhysicalSizeX);
-            return 0;
-        }
-
-        private double GetOverviewSourceWorldHeight()
-        {
-            if (overviewSourceHeight > 0 && overviewSourceResolution > 0)
-                return overviewSourceHeight * overviewSourceResolution;
-            if (SelectedImage?.Resolutions.Count > 0)
-                return SelectedImage.Resolutions[0].SizeY * Math.Max(1e-9, SelectedImage.Resolutions[0].PhysicalSizeY);
-            return 0;
-        }
-
-        private System.Drawing.Bitmap CreateOpenSlideOverviewPreview(byte[] bgraBytes, int width, int height)
-        {
-            if (bgraBytes == null || width <= 0 || height <= 0)
-                return null;
-
-            int pixelCount = width * height;
-            if (pixelCount <= 0 || bgraBytes.Length != pixelCount * 4)
-                return CreateOverviewPreview(bgraBytes, width, height);
-
-            byte min = byte.MaxValue;
-            byte max = byte.MinValue;
-            for (int i = 0; i < bgraBytes.Length; i += 4)
-            {
-                byte b = bgraBytes[i];
-                byte g = bgraBytes[i + 1];
-                byte r = bgraBytes[i + 2];
-                byte lum = (byte)((r * 30 + g * 59 + b * 11) / 100);
-                if (lum < min)
-                    min = lum;
-                if (lum > max)
-                    max = lum;
-            }
-
-            bool stretch = max > min && max < 96;
-            int range = Math.Max(1, max - min);
-            var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            var rect = new System.Drawing.Rectangle(0, 0, width, height);
-            var data = bitmap.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
-            try
-            {
-                int rowBytes = width * 4;
-                int dstStride = Math.Abs(data.Stride);
-                unsafe
-                {
-                    fixed (byte* srcPtr = bgraBytes)
-                    {
-                        for (int y = 0; y < height; y++)
-                        {
-                            byte* srcRow = srcPtr + (y * rowBytes);
-                            byte* dstRow = (byte*)data.Scan0 + (y * dstStride);
-                            for (int x = 0; x < width; x++)
-                            {
-                                int offset = x * 4;
-                                byte b = srcRow[offset];
-                                byte g = srcRow[offset + 1];
-                                byte r = srcRow[offset + 2];
-                                if (stretch)
-                                {
-                                    b = (byte)Math.Clamp(((b - min) * 255) / range, 0, 255);
-                                    g = (byte)Math.Clamp(((g - min) * 255) / range, 0, 255);
-                                    r = (byte)Math.Clamp(((r - min) * 255) / range, 0, 255);
-                                }
-                                dstRow[offset] = b;
-                                dstRow[offset + 1] = g;
-                                dstRow[offset + 2] = r;
-                                dstRow[offset + 3] = 255;
-                            }
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                bitmap.UnlockBits(data);
-            }
-
-            return bitmap;
-        }
-
-        private System.Drawing.Bitmap CreateOverviewPreview(byte[] bytes, int width, int height)
-        {
-            if (bytes == null || width <= 0 || height <= 0)
-                return null;
-
-            int pixelCount = width * height;
-            if (pixelCount <= 0)
-                return null;
-
-            if (bytes.Length == pixelCount * 4)
-                return CreateOverviewPreview32(bytes, width, height);
-
-            if (bytes.Length == pixelCount * 3)
-            {
-                var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
-                var rect = new System.Drawing.Rectangle(0, 0, width, height);
-                var data = bitmap.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
-                try
-                {
-                    int srcStride = width * 3;
-                    int dstStride = Math.Abs(data.Stride);
-                    unsafe
-                    {
-                        fixed (byte* srcPtr = bytes)
-                        {
-                            for (int y = 0; y < height; y++)
-                            {
-                                byte* srcRow = srcPtr + (y * srcStride);
-                                byte* dstRow = (byte*)data.Scan0 + (y * dstStride);
-                                Buffer.MemoryCopy(srcRow, dstRow, dstStride, srcStride);
-                            }
-                        }
-                    }
-                }
-                finally
-                {
-                    bitmap.UnlockBits(data);
-                }
-
-                return bitmap;
-            }
-
-            if (bytes.Length >= pixelCount * 2)
-                return CreateOverviewPreview16Gray(bytes, width, height);
-
-            if (bytes.Length >= pixelCount)
-                return CreateOverviewPreview8Gray(bytes, width, height);
-
-            return null;
-        }
-
-        private System.Drawing.Bitmap CreateOverviewPreview8Gray(byte[] grayBytes, int width, int height)
-        {
-            var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
-            var rect = new System.Drawing.Rectangle(0, 0, width, height);
-            var data = bitmap.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
-            try
-            {
-                int dstStride = Math.Abs(data.Stride);
-                unsafe
-                {
-                    fixed (byte* srcPtr = grayBytes)
-                    {
-                        for (int y = 0; y < height; y++)
-                        {
-                            byte* srcRow = srcPtr + (y * width);
-                            byte* dstRow = (byte*)data.Scan0 + (y * dstStride);
-                            for (int x = 0; x < width; x++)
-                            {
-                                byte value = srcRow[x];
-                                int offset = x * 3;
-                                dstRow[offset] = value;
-                                dstRow[offset + 1] = value;
-                                dstRow[offset + 2] = value;
-                            }
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                bitmap.UnlockBits(data);
-            }
-
-            return bitmap;
-        }
-
-        private System.Drawing.Bitmap CreateOverviewPreview16Gray(byte[] grayBytes, int width, int height)
-        {
-            int pixelCount = width * height;
-            ushort min = ushort.MaxValue;
-            ushort max = ushort.MinValue;
-
-            // Scale the preview from the actual data range so low-contrast 16-bit
-            // slices still show useful structure in the overview.
-            unsafe
-            {
-                fixed (byte* srcPtr = grayBytes)
-                {
-                    ushort* ushortPtr = (ushort*)srcPtr;
-                    for (int i = 0; i < pixelCount; i++)
-                    {
-                        ushort value = ushortPtr[i];
-                        if (value < min)
-                            min = value;
-                        if (value > max)
-                            max = value;
-                    }
-                }
-            }
-
-            int range = max - min;
-            if (range <= 0)
-                range = 1;
-
-            var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
-            var rect = new System.Drawing.Rectangle(0, 0, width, height);
-            var data = bitmap.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
-            try
-            {
-                int dstStride = Math.Abs(data.Stride);
-                unsafe
-                {
-                    fixed (byte* srcPtr = grayBytes)
-                    {
-                        ushort* ushortPtr = (ushort*)srcPtr;
-                        for (int y = 0; y < height; y++)
-                        {
-                            byte* dstRow = (byte*)data.Scan0 + (y * dstStride);
-                            int rowOffset = y * width;
-                            for (int x = 0; x < width; x++)
-                            {
-                                ushort value = ushortPtr[rowOffset + x];
-                                byte scaled = (byte)(((value - min) * 255) / range);
-                                int offset = x * 3;
-                                dstRow[offset] = scaled;
-                                dstRow[offset + 1] = scaled;
-                                dstRow[offset + 2] = scaled;
-                            }
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                bitmap.UnlockBits(data);
-            }
-
-            return bitmap;
-        }
-
-        private System.Drawing.Bitmap CreateScaledOverviewPreview(System.Drawing.Bitmap sourceBitmap, int width, int height)
-        {
-            var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            using (var g = System.Drawing.Graphics.FromImage(bitmap))
-            {
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
-                g.Clear(System.Drawing.Color.Black);
-                g.DrawImage(sourceBitmap, new System.Drawing.Rectangle(0, 0, width, height));
-            }
-            return bitmap;
-        }
-
-        private System.Drawing.Bitmap CreateOverviewPreview32(byte[] bgraBytes, int width, int height)
-        {
-            var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            var rect = new System.Drawing.Rectangle(0, 0, width, height);
-            var data = bitmap.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
-            try
-            {
-                int rowBytes = width * 4;
-                int dstStride = Math.Abs(data.Stride);
-                unsafe
-                {
-                    fixed (byte* srcPtr = bgraBytes)
-                    {
-                        for (int y = 0; y < height; y++)
-                        {
-                            byte* srcRow = srcPtr + (y * rowBytes);
-                            byte* dstRow = (byte*)data.Scan0 + (y * dstStride);
-                            Buffer.MemoryCopy(srcRow, dstRow, dstStride, rowBytes);
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                bitmap.UnlockBits(data);
-            }
-
-            return bitmap;
-        }
         /// GetScale() returns the scale of the image in the viewport.
         /// 
         /// @return The scale of the image.
@@ -3426,9 +2869,7 @@ namespace BioImager
         /// @return The point in the image space.
         private void rgbPictureBox_MouseMove(object sender, MouseEventArgs e)
         {
-            if (TryHandleOverviewInteraction(e.Location, e.Button))
-                return;
-
+            App.viewer = this;
             PointD p = ImageToViewSpace(e.Location.X, e.Location.Y);
             tools.ToolMove(p, e.Button);
             mouseMove = p;
@@ -3549,7 +2990,6 @@ namespace BioImager
                     UpdateImage();
                 }
 
-
             UpdateStatus();
             prevMove = p;
             pd = p;
@@ -3594,9 +3034,6 @@ namespace BioImager
             up = false;
             if (SelectedImage == null)
                 return;
-            if (TryHandleOverviewInteraction(e.Location, e.Button))
-                return;
-
             tools.BringToFront();
             int ind = 0;
             foreach (BioImage b in Images)
@@ -3827,7 +3264,7 @@ namespace BioImager
         /// @param EventArgs The EventArgs class is the base class for classes containing event data.
         private void HideStatusMenuItem_Click(object sender, EventArgs e)
         {
-            ShowStatus = false;
+            ShowStatus = !ShowStatus;
         }
         /// When the user clicks on the RGB menu item, set the mode to RGB.
         /// 
@@ -4332,8 +3769,9 @@ namespace BioImager
         /// @return The method is returning the value of the variable "i"
         public void GoToImage(int i)
         {
-            if (Images.Count <= i)
+            if (i < 0 || Images.Count <= i)
                 return;
+            App.viewer = this;
             if (SelectedIndex != i)
                 SelectedIndex = i;
             BioImage image = Images[i];
@@ -4512,16 +3950,10 @@ namespace BioImager
         }
         public new void Dispose()
         {
-            for (int i = 0; i < Bitmaps.Count; i++)
-            {
-                if (Bitmaps[i] != null)
-                    Bitmaps[i].Dispose();
-            }
-            for (int i = 0; i < Bitmaps.Count; i++)
-            {
-                if (Bitmaps[i] != null)
-                    Bitmaps[i].Dispose();
-            }
+            foreach (var bitmap in Bitmaps)
+                bitmap?.Dispose();
+            Bitmaps.Clear();
+            base.Dispose();
         }
 
         /// The function is called when the user clicks on the "Go To" menu item in the context menu.
@@ -4729,7 +4161,9 @@ namespace BioImager
         }
         private void contextMenuStrip_Opening(object sender, CancelEventArgs e)
         {
-            Function.Initialize();
+            App.viewer = this;
+            if (App.tabsView != null)
+                Function.Initialize();
         }
         private void hideOverviewToolStripMenuItem_Click(object sender, EventArgs e)
         {
@@ -4743,7 +4177,7 @@ namespace BioImager
                 ShowOverview = true;
                 hideOverViewToolStripMenuItem.Text = "Hide Overview";
             }
-            UpdateOverviewOverlay();
+            UpdateOverviewVisibility();
         }
         private void removeImageToolStripMenuItem_Click(object sender, EventArgs e)
         {
@@ -4780,29 +4214,6 @@ namespace BioImager
         }
 
         #endregion
-
-        private void vScrollBar_ValueChanged(object sender, EventArgs e)
-        {
-            SelectedImage.PyramidalOrigin = new PointD(hScrollBar.Value, vScrollBar.Value);
-            UpdateImages();
-            UpdateStatus();
-        }
-
-        private sealed class OverviewOverlayPanel : Panel
-        {
-            public OverviewOverlayPanel()
-            {
-                SetStyle(ControlStyles.UserPaint |
-                         ControlStyles.AllPaintingInWmPaint |
-                         ControlStyles.OptimizedDoubleBuffer |
-                         ControlStyles.ResizeRedraw, true);
-            }
-
-            protected override void OnPaintBackground(PaintEventArgs e)
-            {
-                // Paint only the overview content to avoid flicker over the GL surface.
-            }
-        }
 
         private sealed class BufferedViewPanel : Panel
         {

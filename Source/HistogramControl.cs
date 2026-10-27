@@ -173,13 +173,33 @@ namespace BioImager
         /// 
         /// @param sender The object that raised the event.
         /// @param PaintEventArgs e
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public string StatusMessage { get; set; } = "Loading histogram…";
         private void HistogramControl_Paint(object sender, PaintEventArgs e)
         {
+            if (g == null || bm == null)
+                InitGraphics();
+            if (g == null || bm == null)
+                return;
+
             if (graphMax == 0)
                 graphMax = ushort.MaxValue;
-            g.Clear(Color.LightGray);
+            g.Clear(System.Drawing.Color.LightGray);
             g.ResetTransform();
             g.TranslateTransform(-graphMin, 0);
+
+            bool hasStatistics = ImageView.SelectedImage != null &&
+                ZarrChannelView.HasHistogramStatistics(ImageView.SelectedImage);
+            if (!hasStatistics)
+            {
+                g.ResetTransform();
+                var textSize = g.MeasureString(StatusMessage, SystemFonts.DefaultFont);
+                g.DrawString(StatusMessage, SystemFonts.DefaultFont, Brushes.DimGray,
+                    Math.Max(4, (Width - textSize.Width) / 2),
+                    Math.Max(4, (Height - textSize.Height) / 2));
+                e.Graphics.DrawImage(bm, 0, 0);
+                return;
+            }
             string st = "";
             fx = ((float)this.Width) / ((float)graphMax);
             float maxmedian = 0;
@@ -196,6 +216,8 @@ namespace BioImager
                     }
                 }
             }
+            if (maxmedian <= 0)
+                maxmedian = 1;
             fy = ((float)this.Height) / maxmedian;
             for (int c = 0; c < ImageView.SelectedImage.Channels.Count; c++)
             {
@@ -208,39 +230,39 @@ namespace BioImager
                     else
                         stat = channel.stats[i];
 
-                    Pen black = new Pen(Color.FromArgb(35, 0, 0, 0), bin * fx);
-                    Pen blackd = new Pen(Color.FromArgb(150, 0, 0, 0), bin * fx);
-                    Pen pen = null;
-                    Pen pend = null;
+                    System.Drawing.Pen black = new System.Drawing.Pen(System.Drawing.Color.FromArgb(35, 0, 0, 0), bin * fx);
+                    System.Drawing.Pen blackd = new System.Drawing.Pen(System.Drawing.Color.FromArgb(150, 0, 0, 0), bin * fx);
+                    System.Drawing.Pen pen = null;
+                    System.Drawing.Pen pend = null;
                     int dark = 200;
                     int light = 50;
                     if (channel.Emission != 0)
                     {
-                        pen = new Pen(SpectralColor(channel.Emission), bin * fx);
+                        pen = new System.Drawing.Pen(SpectralColor(channel.Emission), bin * fx);
                         pen.Color = Color.FromArgb(light, pen.Color);
-                        pend = new Pen(SpectralColor(channel.Emission), bin * fx);
+                        pend = new System.Drawing.Pen(SpectralColor(channel.Emission), bin * fx);
                         pend.Color = Color.FromArgb(dark, pen.Color);
                     }
                     else
                     {
                         if (i == 0)
                         {
-                            pen = new Pen(Color.FromArgb(light, 255, 0, 0), bin * fx);
-                            pend = new Pen(Color.FromArgb(dark, 255, 0, 0), bin * fx);
+                            pen = new System.Drawing.Pen(Color.FromArgb(light, 255, 0, 0), bin * fx);
+                            pend = new System.Drawing.Pen(Color.FromArgb(dark, 255, 0, 0), bin * fx);
                         }
                         else if (i == 1)
                         {
-                            pen = new Pen(Color.FromArgb(light, 0, 255, 0), bin * fx);
-                            pend = new Pen(Color.FromArgb(dark, 0, 255, 0), bin * fx);
+                            pen = new System.Drawing.Pen(Color.FromArgb(light, 0, 255, 0), bin * fx);
+                            pend = new System.Drawing.Pen(Color.FromArgb(dark, 0, 255, 0), bin * fx);
                         }
                         else
                         {
-                            pen = new Pen(Color.FromArgb(light, 0, 0, 255), bin * fx);
-                            pend = new Pen(Color.FromArgb(dark, 0, 0, 255), bin * fx);
+                            pen = new System.Drawing.Pen(Color.FromArgb(light, 0, 0, 255), bin * fx);
+                            pend = new System.Drawing.Pen(Color.FromArgb(dark, 0, 0, 255), bin * fx);
                         }
                     }
 
-                    g.DrawLine(Pens.Black, new PointF(mouseX, 0), new PointF(mouseX, this.Height));
+                    g.DrawLine(Pens.Black, new System.Drawing.PointF(mouseX, 0), new System.Drawing.PointF(mouseX, this.Height));
                     int gmax = graphMax;
                     if (App.Image.bitsPerPixel <= 8)
                         gmax = 255;
@@ -250,8 +272,8 @@ namespace BioImager
                     float sumbin = 0;
                     int binind = 0;
                     int bininds = 0;
-                    PointF? prevs = null;
-                    PointF? prev = null;
+                    System.Drawing.PointF? prevs = null;
+                    System.Drawing.PointF? prev = null;
                     for (float x = 0; x < gmax; x++)
                     {
                         if (StackHistogram && c == ImageView.SelectedImage.Channels.Count - 1)
@@ -265,10 +287,10 @@ namespace BioImager
                                 float yy = this.Height - (fy * v);
                                 if (prevs != null)
                                 {
-                                    g.DrawLine(blackd, prevs.Value, new PointF(fx * x, yy));
+                                    g.DrawLine(blackd, prevs.Value, new System.Drawing.PointF(fx * x, yy));
                                 }
-                                g.DrawLine(black, new PointF(fx * x, this.Height), new PointF(fx * x, yy));
-                                prevs = new PointF(fx * x, yy);
+                                g.DrawLine(black, new System.Drawing.PointF(fx * x, this.Height), new System.Drawing.PointF(fx * x, yy));
+                                prevs = new System.Drawing.PointF(fx * x, yy);
                                 binind = 0;
                                 sumbin = 0;
                             }
@@ -278,12 +300,12 @@ namespace BioImager
                         sumbins += rv;
                         if (bininds == bin)
                         {
-                            g.DrawLine(pen, new PointF(fx * x, this.Height), new PointF(fx * x, this.Height - (fy * (sumbins / bininds))));
+                            g.DrawLine(pen, new System.Drawing.PointF(fx * x, this.Height), new System.Drawing.PointF(fx * x, this.Height - (fy * (sumbins / bininds))));
                             if (prev != null)
                             {
-                                g.DrawLine(pend, prev.Value, new PointF(fx * x, this.Height - (fy * (sumbins / bininds))));
+                                g.DrawLine(pend, prev.Value, new System.Drawing.PointF(fx * x, this.Height - (fy * (sumbins / bininds))));
                             }
-                            prev = new PointF(fx * x, this.Height - (fy * (sumbins / bininds)));
+                            prev = new System.Drawing.PointF(fx * x, this.Height - (fy * (sumbins / bininds)));
                             bininds = 0;
                             sumbins = 0;
                         }
@@ -292,8 +314,8 @@ namespace BioImager
 
                     }
                     
-                    g.DrawLine(pend, new PointF((fx * channel.range[i].Max), 0), new PointF((fx * channel.range[i].Max), this.Height));
-                    g.DrawLine(pend, new PointF(fx * channel.range[i].Min, 0), new PointF(fx * channel.range[i].Min, this.Height));
+                    g.DrawLine(pend, new System.Drawing.PointF((fx * channel.range[i].Max), 0), new System.Drawing.PointF((fx * channel.range[i].Max), this.Height));
+                    g.DrawLine(pend, new System.Drawing.PointF(fx * channel.range[i].Min, 0), new System.Drawing.PointF(fx * channel.range[i].Min, this.Height));
 
                     black.Dispose();
                     blackd.Dispose();
@@ -310,29 +332,29 @@ namespace BioImager
                 {
                     for (float x = 0; x < graphMax; x += 2000)
                     {
-                        SizeF s = g.MeasureString(x.ToString(), SystemFonts.DefaultFont);
+                        System.Drawing.SizeF s = g.MeasureString(x.ToString(), SystemFonts.DefaultFont);
                         g.DrawString(x.ToString(), SystemFonts.DefaultFont, Brushes.Black, (fx * x) - (s.Width/2), tick + 6);
-                        g.DrawLine(Pens.Black, new PointF((fx * x), 0), new PointF((fx * x), tick + 3));
+                        g.DrawLine(Pens.Black, new System.Drawing.PointF((fx * x), 0), new System.Drawing.PointF((fx * x), tick + 3));
                     }
                     for (float x = 0; x < graphMax; x += 1000)
                     {
-                        g.DrawLine(Pens.Black, new PointF((fx * x), 0), new PointF((fx * x), tick));
+                        g.DrawLine(Pens.Black, new System.Drawing.PointF((fx * x), 0), new System.Drawing.PointF((fx * x), tick));
                     }
                 }
                 if (graphMax <= 16383)
                 for (float x = 0; x < graphMax; x += 100)
                 {
-                    g.DrawLine(Pens.Black, new PointF((fx * x), 0), new PointF((fx * x), tick));
+                    g.DrawLine(Pens.Black, new System.Drawing.PointF((fx * x), 0), new System.Drawing.PointF((fx * x), tick));
                 }
                 if (graphMax <= 255)
                 {
                     for (float x = 0; x < graphMax; x += 50)
                     {
-                        g.DrawLine(Pens.Black, new PointF((fx * x), 0), new PointF((fx * x), 4));
+                        g.DrawLine(Pens.Black, new System.Drawing.PointF((fx * x), 0), new System.Drawing.PointF((fx * x), 4));
                     }
                     for (float x = 0; x < graphMax; x += 10)
                     {
-                        g.DrawLine(Pens.Black, new PointF((fx * x), 0), new PointF((fx * x), 2));
+                        g.DrawLine(Pens.Black,  new System.Drawing.PointF((fx * x), 0), new System.Drawing.PointF((fx * x), 2));
                     }
                 }
             }
@@ -363,7 +385,7 @@ namespace BioImager
                     st = "(" + (mouseX / fx).ToString() + "," + ImageView.SelectedImage.Channels[0].stats[0].StackValues[x].ToString() + ")";
 
             }
-            SizeF sf = g.MeasureString(st, SystemFonts.DefaultFont);
+            System.Drawing.SizeF sf = g.MeasureString(st, SystemFonts.DefaultFont);
             g.DrawString(st, SystemFonts.DefaultFont, Brushes.Black, mouseX, mouseY + sf.Height);
 
             e.Graphics.DrawImage(bm, 0, 0);

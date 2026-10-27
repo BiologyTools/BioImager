@@ -1,6 +1,5 @@
 ﻿using AForge;
 using SkiaSharp;
-using SkiaSharp.Views.Desktop;
 using System;
 using System.Collections.Generic;
 using System.IO;

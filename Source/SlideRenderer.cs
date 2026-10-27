@@ -17,8 +17,6 @@ namespace BioImager
         private OpenSlideBase _openSlideBase;
         private SlideBase _slideBase;
         private bool _useOpenSlide;
-        private BioLib.TileCache _tileCache;
-        private OpenSlideGTK.TileCache _openTileCache;
         private HashSet<TileIndex> _uploadedTiles = new();
         private int _currentLevel = -1;
         private bool _hasPendingView;
@@ -30,9 +28,15 @@ namespace BioImager
         private readonly SemaphoreSlim _renderSemaphore = new(1, 1);
         private readonly SemaphoreSlim _fetchSemaphore = new(6, 6);
         private static readonly TimeSpan RemoteTileFetchTimeout = TimeSpan.FromSeconds(60);
-        private readonly HashSet<TileIndex> _pendingTileFetches = new();
+        private readonly HashSet<(TileIndex Index, int Version)> _pendingTileFetches = new();
         private readonly object _pendingTileFetchLock = new();
         private int _redrawQueued = 0;
+        private int _contentVersion;
+        private (int Z, int C, int T)? _contentCoordinate;
+        private BioImage? _rgbZarr;
+        private int[]? _rgbSelection;
+        private BioImage? _pendingRgbZarr;
+        private int[]? _pendingRgbSelection;
 
         public SlideRenderer(SlideGLArea glArea)
         {
@@ -42,19 +46,19 @@ namespace BioImager
 
         public void SetSource(OpenSlideBase source)
         {
+            if (IsSource(source)) return;
             _openSlideBase = source;
             _slideBase = null;
             _useOpenSlide = true;
-            _openTileCache = new OpenSlideGTK.TileCache(source, 200);
             ClearCache();
         }
 
         public void SetSource(SlideBase source)
         {
+            if (IsSource(source)) return;
             _slideBase = source;
             _openSlideBase = null;
             _useOpenSlide = false;
-            _tileCache = new BioLib.TileCache(source, 200);
             ClearCache();
         }
 
@@ -70,6 +74,8 @@ namespace BioImager
 
         public void ClearCache()
         {
+            _contentVersion++;
+            _contentCoordinate = null;
             _glArea.ClearTextureCache();
             _uploadedTiles.Clear();
             _currentLevel = -1;
@@ -84,18 +90,22 @@ namespace BioImager
             int viewportWidth,
             int viewportHeight,
             double resolution,
-            ZCT coordinate)
+            ZCT coordinate,
+            BioImage? rgbZarr = null,
+            int[]? rgbSelection = null)
         {
             _pendingPyramidalOrigin = pyramidalOrigin;
             _pendingViewportWidth = viewportWidth;
             _pendingViewportHeight = viewportHeight;
             _pendingResolution = resolution;
             _pendingCoordinate = coordinate;
+            _pendingRgbZarr = rgbZarr;
+            _pendingRgbSelection = rgbSelection?.ToArray();
             _hasPendingView = true;
 
             if (_openSlideBase == null && _slideBase == null)
                 return;
-            if (viewportWidth <= 1 && viewportHeight <= 1)
+            if (viewportWidth <= 1 || viewportHeight <= 1 || resolution <= 0 || !double.IsFinite(resolution))
                 return;
             if (!_glArea.IsGLReady)
                 return;
@@ -111,11 +121,18 @@ namespace BioImager
                 var levelRes = schema.Resolutions[level];
                 double levelUnitsPerPixel = levelRes.UnitsPerPixel;
 
-                if (level != _currentLevel)
+                var contentCoordinate = (coordinate.Z, coordinate.C, coordinate.T);
+                if (_contentCoordinate != contentCoordinate || !ReferenceEquals(_rgbZarr, rgbZarr) ||
+                    !SelectionsEqual(_rgbSelection, rgbSelection) || level != _currentLevel)
                 {
-                    _glArea.ReleaseLevelTextures(_currentLevel);
+                    // TileIndex alone does not distinguish planes or RGB selections.
+                    ClearCache();
+                    _contentCoordinate = contentCoordinate;
+                    _rgbZarr = rgbZarr;
+                    _rgbSelection = rgbSelection?.ToArray();
                     _currentLevel = level;
                 }
+                int contentVersion = _contentVersion;
 
                 double minX = pyramidalOrigin.X;
                 double width = viewportWidth * resolution;
@@ -130,19 +147,12 @@ namespace BioImager
                     viewportExtent.MaxX + tileMarginX,
                     viewportExtent.MaxY + tileMarginY);
 
-                var lookupExtent = BioLib.ExtentEx.WorldToPixelInvertedY(fetchExtent, levelUnitsPerPixel);
-                var tileInfos = schema.GetTileInfos(lookupExtent, level).ToList();
-                var fallbackInfos = schema.GetTileInfos(fetchExtent, level).ToList();
-                if (fallbackInfos.Count > 0)
+                var tileInfos = schema.GetTileInfos(fetchExtent, level).ToList();
+                if (tileInfos.Count == 0)
                 {
-                    var seen = new HashSet<TileIndex>(tileInfos.Select(t => t.Index));
-                    foreach (var info in fallbackInfos)
-                    {
-                        if (seen.Add(info.Index))
-                            tileInfos.Add(info);
-                    }
+                    var lookupExtent = BioLib.ExtentEx.WorldToPixelInvertedY(fetchExtent, levelUnitsPerPixel);
+                    tileInfos = schema.GetTileInfos(lookupExtent, level).ToList();
                 }
-
                 var renderInfos = new List<TileRenderInfo>();
                 var pendingFetches = new List<(TileInfo Tile, Task<byte[]> FetchTask)>();
                 foreach (var tileInfo in tileInfos)
@@ -161,19 +171,15 @@ namespace BioImager
                     bool alreadyPending;
                     lock (_pendingTileFetchLock)
                     {
-                        alreadyPending = !_pendingTileFetches.Add(tileInfo.Index);
+                        alreadyPending = !_pendingTileFetches.Add((tileInfo.Index, contentVersion));
                     }
 
                     if (!alreadyPending)
                     {
-                        pendingFetches.Add((tileInfo, FetchTileAsync(tileInfo, level, coordinate, RemoteTileFetchTimeout)));
-                        renderInfos.Add(CalculateScreenPosition(
-                            tileInfo,
-                            pyramidalOrigin,
-                            resolution,
-                            level,
-                            schema));
+                        pendingFetches.Add((tileInfo, FetchTileAsync(tileInfo, level, coordinate, schema, rgbZarr, rgbSelection?.ToArray(), RemoteTileFetchTimeout)));
                     }
+                    renderInfos.Add(CalculateScreenPosition(
+                        tileInfo, pyramidalOrigin, resolution, level, schema));
                 }
 
                 foreach (var pending in pendingFetches)
@@ -184,7 +190,9 @@ namespace BioImager
                         pyramidalOrigin,
                         resolution,
                         level,
-                        schema);
+                        schema,
+                        contentVersion,
+                        rgbZarr != null);
                 }
 
                 _glArea.SetTilesToRender(renderInfos);
@@ -210,36 +218,61 @@ namespace BioImager
                         _pendingViewportWidth,
                         _pendingViewportHeight,
                         _pendingResolution,
-                        _pendingCoordinate);
+                        _pendingCoordinate,
+                        _pendingRgbZarr,
+                        _pendingRgbSelection);
                 }
                 catch { }
             }));
         }
 
-        private async Task<byte[]> FetchTileAsync(TileInfo tileInfo, int level, ZCT coordinate, TimeSpan timeout)
+        private async Task<byte[]> FetchTileAsync(TileInfo tileInfo, int level, ZCT coordinate,
+            ITileSchema schema, BioImage? rgbZarr, int[]? rgbSelection, TimeSpan timeout)
         {
+            // Capture the source before awaiting: a tab can select another image while I/O is pending.
+            var openSource = _openSlideBase;
+            var slideSource = _slideBase;
             try
             {
                 using var cts = new CancellationTokenSource(timeout);
                 await _fetchSemaphore.WaitAsync(cts.Token);
                 try
                 {
-                    if (_useOpenSlide)
+                    byte[] data;
+                    if (rgbZarr != null)
                     {
-                        return await _openTileCache.GetTile(new OpenSlideGTK.Info(coordinate, tileInfo.Index, tileInfo.Extent, level));
+                        double units = schema.Resolutions[level].UnitsPerPixel;
+                        int width = (int)Math.Round(tileInfo.Extent.Width / units);
+                        int height = (int)Math.Round(tileInfo.Extent.Height / units);
+                        data = await ZarrChannelView.ReadRgbTileAsync(rgbZarr, level,
+                            tileInfo.Index.Col * schema.GetTileWidth(level),
+                            tileInfo.Index.Row * schema.GetTileHeight(level),
+                            width, height, coordinate, rgbSelection!).WaitAsync(cts.Token);
+                        // SlideGLArea uploads BGRA; the direct Zarr reader returns RGBA.
+                        for (int i = 0; i + 3 < data.Length; i += 4)
+                            (data[i], data[i + 2]) = (data[i + 2], data[i]);
                     }
                     else
                     {
-                        return await _tileCache.GetTile(new BioLib.TileInformation(tileInfo.Index, tileInfo.Extent, coordinate));
+                        data = openSource != null
+                            ? await openSource.GetTileAsync(tileInfo).WaitAsync(cts.Token)
+                            : await slideSource.GetTileAsync(tileInfo, coordinate).WaitAsync(cts.Token);
+                        if (data != null && rgbSelection != null &&
+                            data.Length == schema.GetTileWidth(level) * schema.GetTileHeight(level) * 4)
+                        {
+                            data = (byte[])data.Clone();
+                            for (int i = 0; i + 3 < data.Length; i += 4)
+                                for (int color = 0; color < 3; color++)
+                                    if (rgbSelection[color] < 0) data[i + 2 - color] = 0;
+                        }
                     }
+                    return data;
                 }
-                finally
-                {
-                    _fetchSemaphore.Release();
-                }
+                finally { _fetchSemaphore.Release(); }
             }
-            catch
+            catch (Exception ex)
             {
+                System.Diagnostics.Trace.WriteLine($"Could not fetch tile {tileInfo.Index}: {ex.Message}");
                 return null;
             }
         }
@@ -250,19 +283,40 @@ namespace BioImager
             PointD pyramidalOrigin,
             double resolution,
             int level,
-            ITileSchema schema)
+            ITileSchema schema,
+            int contentVersion,
+            bool directZarr)
         {
             try
             {
                 byte[] tileData = await fetchTask.ConfigureAwait(false);
-                if (tileData == null)
+                if (tileData == null || contentVersion != _contentVersion)
                     return;
 
-                int tW = schema.Resolutions[level].TileWidth;
-                int tH = schema.Resolutions[level].TileHeight;
+                double units = schema.Resolutions[level].UnitsPerPixel;
+                int tW = (int)Math.Round(tile.Extent.Width / units);
+                int tH = (int)Math.Round(tile.Extent.Height / units);
+                if (tW <= 0 || tH <= 0) return;
+                if (!directZarr)
+                {
+                    int sourceWidth = schema.GetTileWidth(level);
+                    int sourceHeight = schema.GetTileHeight(level);
+                    // Edge TileInfo extents can be smaller than the padded source buffer.
+                    int pixels = sourceWidth * sourceHeight;
+                    int bytesPerPixel = pixels > 0 && tileData.Length % pixels == 0 ? tileData.Length / pixels : 0;
+                    if ((tW != sourceWidth || tH != sourceHeight) && bytesPerPixel is >= 1 and <= 4)
+                    {
+                        byte[] clipped = new byte[checked(tW * tH * bytesPerPixel)];
+                        int rowBytes = tW * bytesPerPixel;
+                        for (int row = 0; row < tH; row++)
+                            Buffer.BlockCopy(tileData, row * sourceWidth * bytesPerPixel, clipped, row * rowBytes, rowBytes);
+                        tileData = clipped;
+                    }
+                }
 
                 await RunOnUiThreadAsync(() =>
                 {
+                    if (contentVersion != _contentVersion) return;
                     if (_glArea.UploadTileTexture(tile.Index, tileData, tW, tH))
                     {
                         _uploadedTiles.Add(tile.Index);
@@ -277,7 +331,7 @@ namespace BioImager
             {
                 lock (_pendingTileFetchLock)
                 {
-                    _pendingTileFetches.Remove(tile.Index);
+                    _pendingTileFetches.Remove((tile.Index, contentVersion));
                 }
 
                 if (Interlocked.Exchange(ref _redrawQueued, 1) == 0)
@@ -357,6 +411,8 @@ namespace BioImager
             return new TileRenderInfo(tile.Index, screenX, screenY, screenWidth, screenHeight);
         }
 
+        private static bool SelectionsEqual(int[]? left, int[]? right) =>
+            ReferenceEquals(left, right) || (left != null && right != null && left.SequenceEqual(right));
         public int CurrentLevel => _currentLevel;
         public int CachedTextureCount => _uploadedTiles.Count;
     }

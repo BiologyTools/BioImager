@@ -19,7 +19,7 @@
     <RepositoryUrl>https://github.com/BiologyTools/BioImager</RepositoryUrl>
     <PackageLicenseFile></PackageLicenseFile>
     <PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
-    <PackageReleaseNotes>Full Zarr support and Fiji.NET integration.</PackageReleaseNotes>
+    <PackageReleaseNotes>BioImager 5.0 adds local and remote OME-Zarr support, GPU-accelerated multiscale viewing, improved whole-slide navigation and overviews, coordinate-aware Z/C/T and RGB rendering, refreshed histogram tools, more reliable ROI editing and display, and Fiji.NET integration.</PackageReleaseNotes>
     <Platforms>AnyCPU;x86;x64</Platforms>
     <ApplicationIcon>Bio.ico</ApplicationIcon>
     </PropertyGroup>
@@ -435,6 +435,7 @@
   </ItemGroup>
 	
   <ItemGroup>
+    <PackageReference Include="BioLib" Version="4.3.0" />
     <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
     <PackageReference Include="FlaUI.Core" Version="5.0.0" />
     <PackageReference Include="FlaUI.UIA3" Version="5.0.0" />
@@ -452,10 +453,6 @@
     <PackageReference Include="SharpDX.XInput" Version="4.2.0" />
     <PackageReference Include="TorchSharp-cpu" Version="0.105.1" />
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
-  </ItemGroup>
-	
-  <ItemGroup>
-    <ProjectReference Include="..\BioLib\BioLib.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Update="banner.jpg">
