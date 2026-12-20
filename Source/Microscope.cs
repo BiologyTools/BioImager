@@ -2305,8 +2305,10 @@ namespace BioImager
         {
             BioImage.AutoThreshold(image, false);
             image.StackThreshold(image.bitsPerPixel > 8);
-            Images.AddImage(image);
-            App.tabsView?.AddTab(image);
+            if (App.tabsView is { } tabs)
+                tabs.AddCapturedImage(image);
+            else
+                Images.AddImage(image);
         }
 
         public static BioImage TakeImageStack()

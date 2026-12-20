@@ -1013,11 +1013,14 @@ namespace BioImager
             string res = image.Type == BioImage.ImageType.well
                 ? $"Well:{image.Level}"
                 : image.isPyramidal ? $"Res.:{image.Resolution:G4} Level:{image.Level}" : "";
-            string pixelFormat = image.Buffers.Count > 0
-                ? image.Buffers[0].PixelFormat.ToString()
-                : image.Resolutions.Count > 0
-                    ? image.Resolutions[Math.Clamp(image.Level, 0, image.Resolutions.Count - 1)].PixelFormat.ToString()
-                    : "";
+            // Pyramidal buffers may be 32-bit display previews of 48-bit source pixels.
+            string pixelFormat = image.isPyramidal && image.Resolutions.Count > 0
+                ? image.Resolutions[0].PixelFormat.ToString()
+                : image.Buffers.Count > 0
+                    ? image.Buffers[0].PixelFormat.ToString()
+                    : image.Resolutions.Count > 0
+                        ? image.Resolutions[0].PixelFormat.ToString()
+                        : "";
             string position = image.isPyramidal
                 ? $"({image.PyramidalOrigin.X:0.##}, {image.PyramidalOrigin.Y:0.##})"
                 : $"({-Origin.X:0.##}, {-Origin.Y:0.##})";

@@ -22,6 +22,7 @@ namespace BioImager
         public static bool init = false;
         public Filter filters = null;
         public ImageView viewer;
+        private TabPage? captureViewerTab;
         public static System.Drawing.Graphics graphics = null;
         /* Returning the ImageView object that is currently selected in the tabControl. */
         public ImageView Viewer
@@ -145,6 +146,31 @@ namespace BioImager
                     AddTabCore(b);
                     AddAssociatedImageTabs(b);
                 });
+        }
+        /// <summary>Add an acquired image to the persistent Viewer tab rather than creating an image tab.</summary>
+        public void AddCapturedImage(BioImage image)
+        {
+            if (image == null || IsDisposed || Disposing)
+                return;
+            if (IsHandleCreated && InvokeRequired)
+            {
+                Invoke((MethodInvoker)(() => AddCapturedImage(image)));
+                return;
+            }
+            if (captureViewerTab == null || !tabControl.TabPages.Contains(captureViewerTab))
+            {
+                captureViewerTab = new TabPage("Viewer");
+                var captureViewer = new ImageView { ShowStage = true, Dock = DockStyle.Fill };
+                captureViewerTab.Controls.Add(captureViewer);
+                tabControl.TabPages.Insert(0, captureViewerTab);
+            }
+            var target = (ImageView)captureViewerTab.Controls[0];
+            if (!target.Images.Contains(image))
+                target.AddImage(image);
+            Images.AddImage(image);
+            tabControl.SelectedTab = captureViewerTab;
+            App.viewer = target;
+            target.SelectedIndex = target.Images.IndexOf(image);
         }
         public void RemoveTab(BioImage b)
         {
@@ -277,6 +303,7 @@ namespace BioImager
         private void Init()
         {
             TabPage t = new TabPage("Viewer");
+            captureViewerTab = t;
             ImageView v = new ImageView();
             v.ShowStage = true;
             v.Dock = DockStyle.Fill;
