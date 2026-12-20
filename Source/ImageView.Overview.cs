@@ -168,7 +168,20 @@ namespace BioImager
                 // may use a different calibration from BioImage's metadata.
                 var extent = image.OpenSlideBase?.Schema.Extent ?? image.SlideBase?.Schema.Extent;
                 if (extent is { } schemaExtent)
+                {
+                    // A Zarr overview is drawn from the base image dimensions. Some
+                    // slide schemas extend beyond those pixels, so use the same
+                    // footprint for the viewport marker and overview navigation.
+                    if (image.IsZarrSource && image.Resolutions.Count > 0)
+                    {
+                        double baseUnits = image.GetUnitPerPixel(0);
+                        double width = image.Resolutions[0].SizeX * baseUnits;
+                        double height = image.Resolutions[0].SizeY * baseUnits;
+                        if (double.IsFinite(width) && double.IsFinite(height) && width > 0 && height > 0)
+                            return new RectangleD(schemaExtent.MinX, -schemaExtent.MaxY, width, height);
+                    }
                     return new RectangleD(schemaExtent.MinX, -schemaExtent.MaxY, schemaExtent.Width, schemaExtent.Height);
+                }
                 double units = image.GetUnitPerPixel(0);
                 return new RectangleD(0, 0, image.Resolutions[0].SizeX * units,
                     image.Resolutions[0].SizeY * units);

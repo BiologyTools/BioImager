@@ -285,6 +285,7 @@ namespace BioImager
             filters = new Filter();
             App.tabsView = this;
             InitializeHistoryUi();
+            InitializeWorkspaceUi();
             Plugins.Initialize();
             string a = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
             foreach (char c in a)
@@ -329,17 +330,19 @@ namespace BioImager
                 Scripting.RunByName(m.Text);
         }
 
-        private void MenuItem_Click(object? sender, EventArgs e)
+        private async void MenuItem_Click(object? sender, EventArgs e)
         {
-            if (ImageView.SelectedImage == null) return;
-            ToolStripMenuItem m = (ToolStripMenuItem)sender;
-            ImageJ.RunOnImage("run(\"" + m.Text + "\");", BioConsole.headless, BioConsole.onTab, BioConsole.useBioformats, BioConsole.newTab);
-            ToolStripMenuItem mi = new ToolStripMenuItem(m.Text);
+            if (sender is not ToolStripMenuItem m || ImageView.SelectedImage == null)
+                return;
+            string commandName = m.Tag as string ?? m.Text;
+            if (!await RunFijiMenuCommandAsync(commandName, ImageView.SelectedImage))
+                return;
+            ToolStripMenuItem mi = new ToolStripMenuItem(commandName) { Tag = commandName };
             mi.Click += MenuItem_Click;
             bool con = false;
             foreach (ToolStripMenuItem item in recentToolStripMenuItem.DropDownItems)
             {
-                if (item.Text == m.Text)
+                if ((item.Tag as string ?? item.Text) == commandName)
                     con = true;
             }
             if (!con)
@@ -1211,8 +1214,24 @@ namespace BioImager
         /// 
         /// @param sender The object that raised the event.
         /// @param FormClosingEventArgs 
-        private void TabsView_FormClosing(object sender, FormClosingEventArgs e)
+        private async void TabsView_FormClosing(object sender, FormClosingEventArgs e)
         {
+            if (!workspaceCloseApproved)
+            {
+                e.Cancel = true;
+                if (workspaceClosePending) return;
+                workspaceClosePending = true;
+                try
+                {
+                    if (await WorkspaceRecovery.FinishAsync(this))
+                    {
+                        workspaceCloseApproved = true;
+                        Close();
+                    }
+                }
+                finally { workspaceClosePending = false; }
+                return;
+            }
             SaveProperties();
             Microscope.Close();
             App.imager.Close();
@@ -1837,8 +1856,17 @@ namespace BioImager
             UrlDialog dialog = new UrlDialog();
             if (dialog.ShowDialog() != DialogResult.OK)
                 return;
-            var bio = await BioImage.OpenURL(dialog.Url, new ZCT(0, 0, 0), 0, 0, 256, 256);
-            App.tabsView.AddTab(bio);
+            try
+            {
+                string source = OmeZarrUriResolver.Resolve(dialog.Url);
+                var bio = await BioImage.OpenURL(source, new ZCT(0, 0, 0), 0, 0, 256, 256);
+                App.tabsView.AddTab(bio);
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(this, error.Message, "Could not open OME-Zarr",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
     }
 }

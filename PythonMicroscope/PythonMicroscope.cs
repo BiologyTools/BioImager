@@ -10,7 +10,7 @@ using System.IO;
 using AForge;
 namespace BioImager
 {
-    public class PMicroscope
+    public partial class PMicroscope
     {
         public static Process deviceServer;
         public static PointD location;

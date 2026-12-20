@@ -16,6 +16,9 @@ namespace BioImager.PythonMicroscope
         public MicroscopeSetup()
         {
             InitializeComponent();
+            cameraBox.Text = Properties.Settings.Default.PCamera;
+            stageBox.Text = Properties.Settings.Default.PStage;
+            filterWheelBox.Text = Properties.Settings.Default.PFilterWheel;
             panel.Controls.Add(view);
             view.Dock = DockStyle.Fill;
             int i = 0;
@@ -76,7 +79,7 @@ namespace BioImager.PythonMicroscope
 
         private void cameraBox_TextChanged(object sender, EventArgs e)
         {
-            Properties.Settings.Default.PStage = stageBox.Text;
+            Properties.Settings.Default.PCamera = cameraBox.Text;
         }
     }
 }

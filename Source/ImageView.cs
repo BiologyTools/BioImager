@@ -3880,6 +3880,15 @@ namespace BioImager
         private bool TryGetPyramidalWorldBounds(BioImage image, out double minX, out double minY, out double maxX, out double maxY)
         {
             minX = minY = maxX = maxY = 0;
+            if (image.IsZarrSource)
+            {
+                RectangleD bounds = OverviewWorldBounds(image);
+                minX = bounds.X;
+                maxX = bounds.X + bounds.W;
+                maxY = -bounds.Y;
+                minY = -(bounds.Y + bounds.H);
+                return maxX > minX && maxY > minY;
+            }
             BruTile.ITileSchema schema = null;
             if (image.OpenSlideBase != null)
                 schema = image.OpenSlideBase.Schema;

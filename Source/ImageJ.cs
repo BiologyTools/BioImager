@@ -54,6 +54,10 @@ namespace BioImager
             public static Dictionary<string, List<Function>> Functions = new Dictionary<string, List<Function>>();
             internal static void Initialize()
             {
+                // A failed initialization may leave a partially populated table.
+                // Rebuild it on retry instead of adding the same keys again.
+                Commands.Clear();
+                Functions.Clear();
                 string[] sts = File.ReadAllLines(Path.GetDirectoryName(Environment.ProcessPath) + "/macro-functions.txt");
                 foreach (string s in sts)
                 {
@@ -95,8 +99,13 @@ namespace BioImager
                 string[] cs = File.ReadAllLines(Path.GetDirectoryName(Environment.ProcessPath) + "/macro-commands.csv");
                 foreach (string s in cs)
                 {
-                    string[] v = s.Split(',');
-                    Commands.Add(v[0], new Command(v[0], v[1], ""));
+                    int separator = s.IndexOf(',');
+                    if (separator <= 0)
+                        continue;
+                    string name = s[..separator].Trim();
+                    if (name.Length == 0 || name == "Command")
+                        continue;
+                    Commands.TryAdd(name, new Command(name, s[(separator + 1)..], ""));
                 }
             }
         }
@@ -114,10 +123,8 @@ namespace BioImager
         /// @return The macro is being returned.
         public static void RunMacro(string file, string param)
         {
-            if(!Initialized)
-            {
-                Initialize();
-            }
+            if (!Initialized && !Initialize())
+                return;
             file.Replace("/", "\\");
             Process pr = new Process();
             pr.StartInfo.FileName = ImageJPath;
@@ -136,10 +143,8 @@ namespace BioImager
         /// @return The macro is returning a string.
         public static void RunString(string con, string param, bool headless)
         {
-            if (!Initialized)
-            {
-                Initialize();
-            }
+            if (!Initialized && !Initialize())
+                return;
             Process pr = new Process();
             pr.StartInfo.FileName = ImageJPath;
             pr.StartInfo.CreateNoWindow = true;
@@ -188,10 +193,8 @@ namespace BioImager
         /// @return The return value is the result of the last statement in the script.
         public static async void RunOnImage(string con, bool headless, bool onTab, bool bioformats, bool newTab)
         {
-            if (!Initialized)
-            {
-                Initialize();
-            }
+            if (!Initialized && !Initialize())
+                return;
             string filename = "";
             string dir = Path.GetDirectoryName(ImageView.SelectedImage.file);
 
@@ -246,15 +249,22 @@ namespace BioImager
         /// @param path The path to the ImageJ executable.
         public static bool Initialize()
         {
+            if (init)
+                return true;
             if (!SetImageJPath())
                 return false;
             Macro.Initialize();
-            string[] ds = Directory.GetFiles(Path.GetDirectoryName(ImageJPath) + "/macros");
-            foreach (string s in ds)
+            Macros.Clear();
+            string macroDirectory = Path.Combine(Path.GetDirectoryName(ImageJPath)!, "macros");
+            if (Directory.Exists(macroDirectory))
             {
-                if (s.EndsWith(".ijm") || s.EndsWith(".txt"))
-                    Macros.Add(new Macro.Command(Path.GetFileName(s), "", ""));
+                foreach (string s in Directory.GetFiles(macroDirectory))
+                {
+                    if (s.EndsWith(".ijm") || s.EndsWith(".txt"))
+                        Macros.Add(new Macro.Command(Path.GetFileName(s), "", ""));
+                }
             }
+            init = true;
             return true;
         }
         /// If the ImageJ path is not set, prompt the user to set it
@@ -272,12 +282,14 @@ namespace BioImager
                 Properties.Settings.Default.ImageJPath = file.FileName;
                 Properties.Settings.Default.Save();
                 ImageJPath = file.FileName;
-                init = true;
                 file.Dispose();
                 return true;
             }
             else
+            {
+                ImageJPath = Properties.Settings.Default.ImageJPath;
                 return true;
+            }
         }
 
         /* It reads a binary file and returns a ROI object */

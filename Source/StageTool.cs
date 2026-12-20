@@ -779,7 +779,7 @@ namespace BioImager
             try
             {
                 var image = zarr
-                    ? await BioImage.OpenURL(path, new ZCT(z, 0, 0), 0, 0, 256, 256)
+                    ? await BioImage.OpenURL(OmeZarrUriResolver.Resolve(path), new ZCT(z, 0, 0), 0, 0, 256, 256)
                     : await BioImage.OpenFile(path, 0, false, true, tileTiff, 0, 0, 256, 256);
                 if (image == null)
                     throw new IOException("The reader did not return an image.");

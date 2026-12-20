@@ -139,12 +139,7 @@ namespace BioImager
                 {
                     ushort[] buf = (ushort[])core.getImage(i);
                     byte[] bts = new byte[buf.Length * 2];
-                    for (int b = 0; b < buf.Length; b++)
-                    {
-                        byte[] pl = BitConverter.GetBytes(buf[b]);
-                        bts[b] = pl[0];
-                        bts[b+1] = pl[1];
-                    }
+                    System.Buffer.BlockCopy(buf, 0, bts, 0, bts.Length);
                     bm[i] = new AForge.Bitmap(width, height, format, bts, new ZCT(), "");
                 }
             }
