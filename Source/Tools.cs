@@ -18,12 +18,41 @@ using BioImager;
 using Rectangle = AForge.Rectangle;
 using Bitmap = AForge.Bitmap;
 using BioLib;
-using Gdk;
 using OpenSlideGTK;
 namespace BioImager
 {
     public partial class Tools : Form
     {
+        private IDisposable? annotationGesture;
+        private ImageCommandHistory? pixelGesture;
+        private BioImage? gestureImage;
+        private Tool.Type gestureTool;
+
+        internal void FinishAnnotationGesture()
+        {
+            var annotationEdit = annotationGesture;
+            var pixelEdit = pixelGesture;
+            var image = gestureImage;
+            annotationGesture = null;
+            pixelGesture = null;
+            gestureImage = null;
+            try { pixelEdit?.Complete(); }
+            catch (Exception error) { ImageCommandHistory.ReportError(error); }
+            finally
+            {
+                pixelEdit?.Dispose();
+                annotationEdit?.Dispose();
+                ImageView.RefreshAnnotationHistory(image, pixelEdit is not null);
+            }
+        }
+
+        internal void ResetAnnotationGesture()
+        {
+            FinishAnnotationGesture();
+            anno = new ROI();
+            rectStart = new PointD();
+        }
+
         public static bool applyToStack = false;
         public static ColorTool colorTool;
         public static bool rEnabled = true;
@@ -259,7 +288,29 @@ namespace BioImager
         public void ToolDown(PointD e, MouseButtons buts)
         {
             if (App.viewer == null || currentTool == null || ImageView.SelectedImage == null)
+            {
+                FinishAnnotationGesture();
                 return;
+            }
+            if (buts == MouseButtons.Left)
+            {
+                var image = ImageView.SelectedImage;
+                if (!ReferenceEquals(gestureImage, image) || gestureTool != currentTool.type)
+                    FinishAnnotationGesture();
+                if (annotationGesture is null && pixelGesture is null)
+                {
+                    gestureTool = currentTool.type;
+                    if (currentTool.type is Tool.Type.pencil or Tool.Type.brush or Tool.Type.eraser or Tool.Type.bucket)
+                    {
+                        try { pixelGesture = new ImageCommandHistory(image, currentTool.type.ToString()); }
+                        catch (Exception error) { ImageCommandHistory.ReportError(error); return; }
+                    }
+                    else
+                        annotationGesture = AnnotationHistory.Begin(image,
+                            currentTool.type == Tool.Type.move ? "move or resize annotations" : "edit annotations");
+                    gestureImage = image;
+                }
+            }
             Scripting.UpdateState(Scripting.State.GetDown(e, buts));
             PointD p = ImageView.SelectedImage.isPyramidal ? e : ImageView.SelectedImage.ToImageSpace(e);
             PointD roiPoint = GetAnnotationPoint(e);
@@ -392,13 +443,18 @@ namespace BioImager
             else
             if (currentTool.type == Tool.Type.text && buts == MouseButtons.Left)
             {
-                ROI an = new ROI();
-                an.type = ROI.Type.Label;
-                an.AddPoint(roiPoint);
-                an.coord = App.viewer.GetCoordinate();
+                var an = new ROI
+                {
+                    type = ROI.Type.Label,
+                    coord = App.viewer.GetCoordinate(),
+                    Points = [roiPoint]
+                };
                 TextInput ti = new TextInput("");
                 if (ti.ShowDialog() != DialogResult.OK)
+                {
+                    FinishAnnotationGesture();
                     return;
+                }
                 Font labelFont = ti.font ?? SystemFonts.DefaultFont;
                 string labelText = ti.TextValue ?? string.Empty;
                 System.Drawing.Size labelSize = TextRenderer.MeasureText(labelText, labelFont);
@@ -432,19 +488,26 @@ namespace BioImager
         {
             PointD p = new PointD();
             if (ImageView.SelectedImage == null)
+            {
+                FinishAnnotationGesture();
                 return;
+            }
             p = ImageView.SelectedImage.isPyramidal ? e : ImageView.SelectedImage.ToImageSpace(e);
             PointD roiPoint = GetAnnotationPoint(e);
             if (App.viewer == null || currentTool == null || ImageView.SelectedImage == null || anno == null)
+            {
+                FinishAnnotationGesture();
                 return;
+            }
             Scripting.UpdateState(Scripting.State.GetUp(e, buts));
             if (currentTool.type == Tool.Type.point && buts == MouseButtons.Left)
             {
-                ROI an = new ROI();
-                an.AddPoint(roiPoint);
-                an.type = ROI.Type.Point;
-                an.coord = App.viewer.GetCoordinate();
-                ImageView.SelectedImage.Annotations.Add(an);
+                ImageView.SelectedImage.Annotations.Add(new ROI
+                {
+                    type = ROI.Type.Point,
+                    coord = App.viewer.GetCoordinate(),
+                    Points = [roiPoint]
+                });
             }
             else
             if (currentTool.type == Tool.Type.line && anno.type == ROI.Type.Line && buts == MouseButtons.Left)
@@ -580,6 +643,9 @@ namespace BioImager
                 UpdateGUI();
             }
             UpdateOverlay();
+            if (buts == MouseButtons.Left &&
+                !(currentTool.type == Tool.Type.polygon && anno.type == ROI.Type.Polygon && !anno.closed))
+                FinishAnnotationGesture();
         }
 
         public void ToolMove(PointD e, MouseButtons buts)
@@ -682,6 +748,7 @@ namespace BioImager
             else
             if (Win32.GetKeyState(Keys.Delete))
             {
+                using var edit = AnnotationHistory.Begin(ImageView.SelectedImage, "delete annotations");
                 foreach (ROI an in ImageView.selectedAnnotations)
                 {
                     if (an != null)
@@ -704,6 +771,7 @@ namespace BioImager
                     }
                 }
                 UpdateOverlay();
+                RefreshRoiManager();
             }
             /*
             if (Tools.currentTool.type == Tools.Tool.Type.magic && buts == MouseButtons.Left)

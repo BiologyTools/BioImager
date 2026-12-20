@@ -249,10 +249,7 @@ namespace BioImager
             //GetLiveStatus();
             if (AppP.HasExited)
                 return;
-            Point3D p = Microscope.GetPosition();
-            double f = Microscope.GetFocus();
-            Point3D point = new Point3D(p.X, p.Y, f);
-            statusLabel.Text = "Stage: " + p.X + " , " + p.Y + " Focus: " + f;
+            UpdateStagePosition();
             if (StoredImages.Count > storedImageBox.Items.Count)
             {
                 int dif = StoredImages.Count - storedImageBox.Items.Count;
@@ -508,8 +505,8 @@ namespace BioImager
                 this.Location = new System.Drawing.Point((int)pp.X,(int)pp.Y);
             }
             string s = Win32.GetActiveWindowTitle();
-            if(Microscope.initialized)
-            statusLabel.Text = Microscope.GetPosition().ToString();
+            if (Microscope.initialized)
+                UpdateStagePosition();
             if (s != null)
                 if (s.Contains(Settings.Default.AppName))
                 {
@@ -1526,12 +1523,12 @@ namespace BioImager
             else
             if (f.FuncType.ToString() == "TakeImage")
             {
-                Microscope.TakeImage();
+                StageTool.TakeImageShortcut(this);
                 }
                 else
                 if (f.FuncType.ToString() == "TakeImageStack")
                 {
-                    Microscope.TakeImageStack();
+                    StageTool.TakeZStackShortcut(this);
                 }
                 else
                 if (f.FuncType.ToString() == "RL")
@@ -1595,7 +1592,13 @@ namespace BioImager
 
         private void ImagingTab_Click(object sender, EventArgs e)
         {
-            statusLabel.Text = Microscope.GetPosition().ToString();
+            UpdateStagePosition();
+        }
+
+        private void UpdateStagePosition()
+        {
+            Point3D position = Microscope.GetPosition();
+            statusLabel.Text = $"Stage (µm)  X {position.X:G}  Y {position.Y:G}  Z {position.Z:G}";
         }
     }
 

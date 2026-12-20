@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../MicroManagerRuntime.cs" Link="MicroManagerRuntime.cs" />
+    <Compile Include="../MicroManagerImage.cs" Link="MicroManagerImage.cs" />
+    <Compile Include="../MicroManagerStage.cs" Link="MicroManagerStage.cs" />
+    <Compile Include="../CameraPlaybackClock.cs" Link="CameraPlaybackClock.cs" />
+    <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
+    <PackageReference Include="Micro-Manager.NET" Version="2.0.3.3" />
+  </ItemGroup>
+</Project>

@@ -707,7 +707,7 @@ namespace BioImager
             label20.Name = "label20";
             label20.Size = new Size(218, 32);
             label20.TabIndex = 34;
-            label20.Text = "Stored Coordinates";
+            label20.Text = "Stored coordinates (µm)";
             // 
             // addCoordBut
             // 
@@ -989,6 +989,7 @@ namespace BioImager
             // 
             // zCoordBox
             // 
+            zCoordBox.AccessibleName = "Focus Z (µm)";
             zCoordBox.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             zCoordBox.BackColor = Color.FromArgb(49, 91, 138);
             zCoordBox.DecimalPlaces = 5;
@@ -1016,6 +1017,7 @@ namespace BioImager
             // 
             // yCoordBox
             // 
+            yCoordBox.AccessibleName = "Stage Y (µm)";
             yCoordBox.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             yCoordBox.BackColor = Color.FromArgb(49, 91, 138);
             yCoordBox.DecimalPlaces = 5;
@@ -1043,6 +1045,7 @@ namespace BioImager
             // 
             // xCoordBox
             // 
+            xCoordBox.AccessibleName = "Stage X (µm)";
             xCoordBox.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             xCoordBox.BackColor = Color.FromArgb(49, 91, 138);
             xCoordBox.DecimalPlaces = 5;

@@ -1,0 +1,64 @@
+name: Test Micro-Manager on macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      micro_manager_ref:
+        description: Ref in BiologyTools/Micro-Manager.NET containing the 2.0.3.4 IKVM11 update
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-bindings:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: BiologyTools/Micro-Manager.NET
+          ref: ${{ inputs.micro_manager_ref }}
+          path: micro-manager-net
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build and pack the Java bindings
+        working-directory: micro-manager-net
+        run: dotnet build Micro-Manager.NET/Micro-Manager.NET.csproj -c Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: micro-manager-net-feed
+          path: micro-manager-net/Micro-Manager.NET/bin/Release/Micro-Manager.NET.2.0.3.4.nupkg
+          if-no-files-found: error
+
+  acquire-demo-image:
+    needs: build-bindings
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: micro-manager-net-feed
+          path: package-feed
+      - name: Test Micro-Manager capture and TIFF review
+        shell: bash
+        run: |
+          project=tests/MicroManager.Smoke/MicroManager.Smoke.csproj
+          image="$RUNNER_TEMP/Micro-Manager-2.0.3-20240620.dmg"
+          volume="$RUNNER_TEMP/micro-manager"
+          curl --fail --location --retry 3 'https://download.micro-manager.org/nightly/2.0/Mac/Micro-Manager-2.0.3-20240620.dmg' --output "$image"
+          printf '%s  %s\n' '8b878af59ae3fa881ab2529a59c6115af377af93c0b5664f97371cf4fe55e5d4' "$image" | shasum -a 256 -c
+          mkdir -p "$volume"
+          hdiutil attach -nobrowse -readonly -mountpoint "$volume" "$image"
+          trap 'hdiutil detach "$volume"' EXIT
+          dotnet restore "$project" --source "$GITHUB_WORKSPACE/package-feed" --source https://api.nuget.org/v3/index.json
+          dotnet run --project "$project" --no-restore -c Release -- "$volume/Micro-Manager-2.0.3-20240620"

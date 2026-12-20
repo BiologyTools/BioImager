@@ -9,6 +9,7 @@ using System.Drawing;
 using System.Diagnostics;
 using System.Threading;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.IO;
 using AForge;
 using Point = AForge.Point;
@@ -68,13 +69,19 @@ namespace BioImager
         /// @param py y-coordinate
         public void SetPosition(double px, double py)
         {
+            TrySetPosition(px, py);
+        }
+
+        internal bool TrySetPosition(double px, double py)
+        {
             if (Recorder.recordMicroscope)
                 Recorder.AddLine("Microscope.Stage.SetPosition(" + px + "," + py + ");");
             x = px;
             y = py;
+            bool moved = true;
             if(Properties.Settings.Default.PMicroscope)
             {
-                Microscope.pMicroscope.SetPosition(new PointD(px, py));
+                moved = Microscope.pMicroscope.SetPosition(new PointD(px, py));
             }
             else
             if (Properties.Settings.Default.PycroManager)
@@ -88,10 +95,11 @@ namespace BioImager
             }
             else if (Properties.Settings.Default.LibPath.Contains("Prio"))
             {
-                Microscope.sdk.SetPosition(new PointD(px, py));
+                moved = Microscope.sdk.SetPosition(new PointD(px, py));
             }
             if (App.viewer != null)
                 App.viewer.UpdateView(true);
+            return moved;
         }
        
         /// This function sets the position of the object to the given x and y coordinates
@@ -173,7 +181,7 @@ namespace BioImager
         
        /// Move the stage up by the specified  amount of microns
        /// 
-       /// @param m The amount of pixels to move the object up by.
+        /// @param m The distance to move the stage in microns.
         public void MoveUp(double m)
         {
             double y = GetPositionY(true) - m;
@@ -256,12 +264,18 @@ namespace BioImager
         /// @param f the focus value
         public void SetFocus(double f)
         {
+            TrySetFocus(f);
+        }
+
+        internal bool TrySetFocus(double f)
+        {
             if (Recorder.recordMicroscope)
                 Recorder.AddLine("Microscope.Focus.SetFocus(" + f + ");");
+            bool moved = true;
             if (Properties.Settings.Default.PMicroscope)
             {
                 PointD p = Microscope.Stage.GetPosition(true);
-                Microscope.pMicroscope.SetPosition(new Point3D(p.X,p.Y,f));
+                moved = Microscope.pMicroscope.SetPosition(new Point3D(p.X,p.Y,f));
             }
             else
             if (Properties.Settings.Default.PycroManager)
@@ -274,7 +288,6 @@ namespace BioImager
             {
                 BioImager.MicroscopeConsole.RunCommand(
                     new BioImager.MicroscopeConsole.Command(BioImager.MicroscopeConsole.Command.Type.SetFocus,new double[] { f}));
-                z = f;
             }
             else if (Properties.Settings.Default.LibPath.Contains("Prio"))
             {
@@ -284,6 +297,8 @@ namespace BioImager
             {
                 Automation.SetProperty("SetFocus", f.ToString());
             }
+            z = f;
+            return moved;
         }
 
        /// This function returns the z-axis position
@@ -526,7 +541,7 @@ namespace BioImager
                         return 5;
                 }
             }
-            return 0;
+            return index;
         }
         public Objective GetObjective()
         {
@@ -849,7 +864,6 @@ namespace BioImager
             if (initialized)
                 return;
             int err;
-            folder = Properties.Settings.Default.ImagingPath;
             if (Properties.Settings.Default.PMicroscope)
             {
                 pMicroscope = new PMicroscope();
@@ -857,7 +871,6 @@ namespace BioImager
                 bool b = pMicroscope.SetPosition(new Point3D(100, 100, 100));
                 Point3D p;
                 bool res = pMicroscope.GetPosition3D(out p, false);
-                bool bb = pMicroscope.TakeImage(Application.StartupPath + "\\Image");
                 Objectives = new Objectives(6);
                 Stage = new Stage();
                 Focus = new Focus();
@@ -984,7 +997,6 @@ namespace BioImager
 
             RectangleD rec = GetObjectiveViewRectangle();
             viewSize = new PointD(rec.W, rec.H);
-            Watcher();
             initialized = true;
         }
         /// It checks to see if the stage and focus are calibrated on the lower limit and if not, it
@@ -1121,7 +1133,7 @@ namespace BioImager
         }
         /// Move the stage up by a distance of d
         /// 
-        /// @param d The distance to move the stage up.
+        /// @param d The distance to move the stage in microns.
         public static void MoveUp(double d)
         {
             Stage.MoveUp(d);
@@ -1129,7 +1141,7 @@ namespace BioImager
 
         /// MoveRight(double d) moves the stage right by d
         /// 
-        /// @param d The distance to move the stage in millimeters.
+        /// @param d The distance to move the stage in microns.
         public static void MoveRight(double d)
         {
             Stage.MoveRight(d);
@@ -1137,7 +1149,7 @@ namespace BioImager
 
         /// Move the stage down by the specified amount
         /// 
-        /// @param d The distance to move the stage down.
+        /// @param d The distance to move the stage in microns.
         public static void MoveDown(double d)
         {
             Stage.MoveDown(d);
@@ -1145,7 +1157,7 @@ namespace BioImager
 
         /// Move the stage left by the specified distance
         /// 
-        /// @param d The distance to move the stage in mm.
+        /// @param d The distance to move the stage in microns.
         public static void MoveLeft(double d)
         {
             Stage.MoveLeft(d);
@@ -1185,377 +1197,1202 @@ namespace BioImager
         {
             return Focus.GetFocus();
         }
-        private static string folder = "";
-        /// If the folder is not set, prompt the user to select a folder. 
-        /// If the user selects a folder, set the folder to the selected folder. 
-        /// If the user does not select a folder, return null. 
-        /// If the folder is set, return the folder.
-        /// 
-        /// @return The folder path.
-        public static string GetFolder()
+        /// <summary>Returns the imaging folder, prompting when no destination is configured.</summary>
+        public static string? GetFolder()
         {
-            object o = Recordings.GetProperty(Automation.Action.ValueType.ValuePattern, "GetFolder");
-            string s = null;
-            if (o != null)
-                s = o.ToString();
-            if (s == null && folder == "")
-            {
-                FolderBrowserDialog fs = new FolderBrowserDialog();
-                fs.Description = "Select Imaging Folder";
-                if (fs.ShowDialog() != DialogResult.OK)
-                {
-                    fs.Dispose();
-                    return null;
-                }
-                else
-                {
-                    fs.Dispose();
-                    Properties.Settings.Default.ImagingPath = fs.SelectedPath;
-                    return fs.SelectedPath;
-                }
-            }
-            else
-            {
-                folder = Properties.Settings.Default.ImagingPath;
-                return folder;
-            }
-        }
-        /// If the folder doesn't exist, create it. If the property exists, set it. Set the folder
-        /// variable to the folder. Set the ImagingPath property to the folder. Save the settings
-        /// 
-        /// @param fol the folder to save the images to
-        public static void SetFolder(string fol)
-        {
-            if (!Directory.Exists(fol))
-                Directory.CreateDirectory(fol);
-            if(Automation.Properties.ContainsKey("SetFolder"))
-                Automation.SetProperty("SetFolder",fol);
-            folder = fol;
-            Properties.Settings.Default.ImagingPath = folder;
-            Properties.Settings.Default.Save();
+            string directory = Properties.Settings.Default.ImagingPath;
+            if (!string.IsNullOrWhiteSpace(directory))
+                return directory;
+
+            string? recorded = Recordings.GetProperty(Automation.Action.ValueType.ValuePattern, "GetFolder") as string;
+            if (!string.IsNullOrWhiteSpace(recorded))
+                return recorded;
+
+            string? selected = ChooseImagingFolder();
+            if (selected != null)
+                RememberImagingFolder(selected);
+            return selected;
         }
 
-        /// It takes an image from the camera and saves it to a file
-        /// 
-        /// @return The image is being returned.
+        internal static string? ChooseImagingFolder(IWin32Window? owner = null)
+        {
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = "Select Imaging Folder",
+                InitialDirectory = Properties.Settings.Default.ImagingPath
+            };
+            return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.SelectedPath : null;
+        }
+
+        internal static void RememberImagingFolder(string? directory)
+        {
+            string path = string.IsNullOrWhiteSpace(directory) ? string.Empty : Path.GetFullPath(directory);
+            var settings = Properties.Settings.Default;
+            if (settings.ImagingPath == path)
+                return;
+            settings.ImagingPath = path;
+            settings.Save();
+        }
+
+        /// <summary>Configures the imaging destination and creates the folder if needed.</summary>
+        public static void SetFolder(string fol)
+        {
+            string directory = Directory.CreateDirectory(fol).FullName;
+            if (Automation.Properties.ContainsKey("SetFolder"))
+                Automation.SetProperty("SetFolder", fol);
+            RememberImagingFolder(directory);
+        }
+
+        private static int cameraAcquisitionInProgress;
+
+        internal static bool HasDirectCamera => Properties.Settings.Default.PMicroscope
+            || Properties.Settings.Default.SimulateCamera || Properties.Settings.Default.PycroManager;
+        internal static bool IsCameraAcquiring => Volatile.Read(ref cameraAcquisitionInProgress) != 0;
+        private static double simulatedCameraExposureMilliseconds = 50;
+
+        internal static CameraFrameSize? ReadCameraFrameSize()
+        {
+            if (IsCameraAcquiring)
+                return null;
+            try
+            {
+                if (Properties.Settings.Default.PMicroscope)
+                {
+                    if (pMicroscope == null || !Enum.TryParse(Properties.Settings.Default.PCameraFormat, out PixelFormat format)
+                        || !pMicroscope.GetSize(out int width, out int height))
+                        return null;
+                    return new CameraFrameSize(width, height, CameraPixelLayout.For(format).OutputBytesPerPixel);
+                }
+
+                if (Properties.Settings.Default.SimulateCamera)
+                {
+                    var source = MicroscopeSetup.simImage;
+                    if (source == null || source.Buffers.Count == 0 || source.SizeC <= 0)
+                        return null;
+                    var first = source.Buffers[0];
+                    return new CameraFrameSize(first.Width, first.Height,
+                        checked(CameraPixelLayout.For(first.PixelFormat).OutputBytesPerPixel * source.SizeC));
+                }
+
+                if (Properties.Settings.Default.PycroManager)
+                {
+                    var core = MicroManager.core;
+                    int width = checked((int)core.getImageWidth());
+                    int height = checked((int)core.getImageHeight());
+                    int channels = checked((int)core.getNumberOfCameraChannels());
+                    int bytes = checked((int)core.getBytesPerPixel());
+                    int packedBytes = (core.getNumberOfComponents(), bytes) switch
+                    {
+                        (1, 1 or 2) or (3, 3 or 6) => bytes,
+                        (3 or 4, 4) => 3,
+                        (3 or 4, 8) => 6,
+                        _ => 0
+                    };
+                    if (width > 0 && height > 0 && channels > 0 && packedBytes > 0)
+                        return new CameraFrameSize(width, height, checked(packedBytes * channels));
+                }
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine($"Could not estimate the camera frame size: {ex.Message}");
+            }
+            return null;
+        }
+
+        public static double GetCameraExposureMilliseconds()
+        {
+            if (Properties.Settings.Default.PMicroscope)
+                return pMicroscope.GetExposureSeconds() * 1000;
+            if (Properties.Settings.Default.SimulateCamera)
+                return Volatile.Read(ref simulatedCameraExposureMilliseconds);
+            if (Properties.Settings.Default.PycroManager)
+                return MicroManager.core.getExposure();
+            throw new NotSupportedException("Set exposure in the connected microscope application.");
+        }
+
+        internal static double? TryReadCameraExposureMilliseconds()
+        {
+            if (!HasDirectCamera || !TryBeginCameraOperation())
+                return null;
+
+            try
+            {
+                double milliseconds = GetCameraExposureMilliseconds();
+                return milliseconds is > 0 and < double.PositiveInfinity ? milliseconds : null;
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine($"Could not read the current camera exposure: {ex.Message}");
+                return null;
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+            }
+        }
+
+        public static double SetCameraExposureMilliseconds(double milliseconds)
+        {
+            ValidateCameraExposureMilliseconds(milliseconds);
+            BeginCameraAcquisition();
+            try
+            {
+                return ApplyCameraExposureMilliseconds(milliseconds);
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+            }
+        }
+
+        private static void ValidateCameraExposureMilliseconds(double milliseconds)
+        {
+            if (!double.IsFinite(milliseconds) || milliseconds <= 0)
+                throw new ArgumentOutOfRangeException(nameof(milliseconds), "Enter a positive camera exposure.");
+        }
+
+        // The caller holds the camera acquisition lock.
+        private static double ApplyCameraExposureMilliseconds(double milliseconds)
+        {
+            if (Properties.Settings.Default.PMicroscope)
+                return pMicroscope.SetExposureSeconds(milliseconds / 1000) * 1000;
+            if (Properties.Settings.Default.SimulateCamera)
+                Volatile.Write(ref simulatedCameraExposureMilliseconds, milliseconds);
+            else if (Properties.Settings.Default.PycroManager)
+                MicroManager.core.setExposure(milliseconds);
+            return GetCameraExposureMilliseconds();
+        }
+
+        private static void ApplyAcquisitionExposureMilliseconds(double requested, Action<double, double>? exposureApplied)
+        {
+            double applied = ApplyCameraExposureMilliseconds(requested);
+            exposureApplied?.Invoke(requested, applied);
+        }
+
         public static BioImage TakeImage()
         {
-            return TakeImage(true,true,false);
+            return TakeImage(true, true, false);
         }
 
         public static BioImage TakeImage(bool save, bool addToImages, bool newTab)
         {
-            if (Properties.Settings.Default.SimulateCamera && !Properties.Settings.Default.PMicroscope)
-            {
-                folder = GetFolder();
-                BioImage b = MicroscopeSetup.simImage.Copy();
-                Point3D p = GetPosition();
-                b.Volume.Location = new Point3D(p.X,p.Y,p.Z);
-                RectangleD view = Microscope.GetViewRectangle(true);
-                b.Resolutions[0] = new Resolution(b.SizeX, b.SizeY, b.Buffers[0].PixelFormat,view.W / b.SizeX, view.H / b.SizeY, b.PhysicalSizeZ,p.X,p.Y,p.Z);
-                b.Volume.Location = p;
-                b.Volume.Width = view.W;
-                b.Volume.Height = view.H;
-                string file;
-                if (folder == "" || folder == null)
-                    file = Properties.Settings.Default.ImageName + (ImageCount++) + ".ome.tif";
-                else
-                    file = folder + "/" + Properties.Settings.Default.ImageName + (ImageCount++) + ".ome.tif";
-                b.ID = file;
-                b.file = file;
-                if (addToImages)
-                {
-                    Images.AddImage(b);
-                    App.tabsView.AddTab(b);
-                }
-                if(save)
-                BioImage.SaveOME(file, b.ID);
-                return b;
-            }
-            else if (Properties.Settings.Default.PMicroscope)
-            {
-                folder = GetFolder();
-                string file;
-                if (folder == "" || folder == null)
-                    file = Properties.Settings.Default.ImageName + (ImageCount++).ToString();
-                else
-                    file = folder + "/" + Properties.Settings.Default.ImageName + (ImageCount++);
-                pMicroscope.TakeImage(file);
-                byte[] bts = File.ReadAllBytes(file);
-                int w, h;
-                PixelFormat px;
-                Enum.TryParse<PixelFormat>(Properties.Settings.Default.PCameraFormat, out px);
-                pMicroscope.GetSize(out w, out h);
-                Bitmap bf = new Bitmap(file, w, h, px, bts, new ZCT(0, 0, 0), 0);
-                bf.Stats = Statistics.FromBytes(bf);
-                BioImage bm = new BioImage(file + ".ome.tif");
-                bm.Buffers.Add(bf);
-                //Set the physical size based on objective view
-                RectangleD rec = GetViewRectangle(false);
-                Point3D p = Microscope.GetPosition();
-                Resolution res = new Resolution(w,h,px,rec.W / bm.SizeX,rec.H / bm.SizeY,1, p.X,p.Y,p.Z);
-                bm.Volume.Location = p;
-                bm.Volume.Width = rec.W;
-                bm.Volume.Height = rec.H;
-                bm.UpdateCoords(1, 1, 1);
-                bm.Resolutions.Add(res);
-                for (int c = 0; c < bf.RGBChannelsCount; c++)
-                {
-                    bm.Channels.Add(new Channel(c, bf.BitsPerPixel, bf.RGBChannelsCount));
-                }
-                BioImage.AutoThreshold(bm, false);
-                if (!imagingStack)
-                {
-                    if (addToImages)
-                    {
-                        Images.AddImage(bm);
-                        App.tabsView.AddTab(bm);
-                    }
-                    if (save)
-                    BioImage.SaveAsync(file + ".ome.tif", bm.ID,0,true);
-                    if (bm.bitsPerPixel > 8)
-                        bm.StackThreshold(true);
-                    else
-                        bm.StackThreshold(false);
-                }
-                else
-                    bi.Buffers.Add(bm.Buffers[0]);
-                //We delete the temporary file created by camera.
-                File.Delete(file);
-                currentImage = bm;
-                return bi;
-            }
-            else if (Properties.Settings.Default.PycroManager)
-            {
-                folder = GetFolder();
-                string file;
-                if (folder == "" || folder == null)
-                    file = Properties.Settings.Default.ImageName + (ImageCount++).ToString();
-                else
-                    file = folder + "/" + Properties.Settings.Default.ImageName + (ImageCount++);
-                BioImage bm = MicroManager.TakeImage(file);
+            return TakeImage(save, addToImages, null, false);
+        }
 
-                if (!imagingStack)
+        internal static BioImage TakeImage(bool save, bool addToImages, string? outputDirectory, bool pyramidal)
+        {
+            if (!HasDirectCamera)
+            {
+                if (Function.Functions.TryGetValue("TakeImage", out var function))
+                    App.imager.PerformFunction(function);
+                else
+                    MessageBox.Show("Configure the TakeImage function in Microscope Setup or select a direct camera.",
+                        "Take Image", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return null;
+            }
+
+            BeginCameraAcquisition();
+            try
+            {
+                string? output = save ? GetAcquisitionPath(outputDirectory) : null;
+                if (save && output == null)
+                    return null;
+
+                var image = CaptureCameraFrame(output ?? Path.GetRandomFileName() + ".ome.tif");
+                try
                 {
-                    if (addToImages)
+                    if (output != null)
+                        CameraTiff.Save(image, output, pyramidal);
+                }
+                catch
+                {
+                    image.Dispose();
+                    throw;
+                }
+                if (addToImages)
+                    ShowAcquisition(image);
+                return image;
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+            }
+        }
+
+        private static void BeginCameraAcquisition()
+        {
+            if (!TryBeginCameraOperation())
+                throw new InvalidOperationException("The camera is already acquiring an image.");
+        }
+
+        private static bool TryBeginCameraOperation() =>
+            Interlocked.CompareExchange(ref cameraAcquisitionInProgress, 1, 0) == 0;
+
+        internal static bool IsValidAcquisitionPrefix(string prefix) => prefix.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+
+        private static string? GetAcquisitionPath(string? outputDirectory, string extension = ".ome.tif", string? filenamePrefix = null)
+        {
+            string? directory = string.IsNullOrWhiteSpace(outputDirectory) ? GetFolder() : outputDirectory;
+            if (string.IsNullOrWhiteSpace(directory))
+                return null;
+
+            string prefix = filenamePrefix ?? Properties.Settings.Default.ImageName;
+            if (!IsValidAcquisitionPrefix(prefix))
+                throw new InvalidOperationException("The image name contains characters that cannot be used in a filename.");
+
+            directory = Path.GetFullPath(directory);
+            Directory.CreateDirectory(directory);
+            string path;
+            do
+            {
+                int sequence = Interlocked.Increment(ref ImageCount) - 1;
+                path = Path.Combine(directory, prefix + sequence + extension);
+            } while (File.Exists(path) || Directory.Exists(path));
+            return path;
+        }
+
+        public static Task<string?> TakeImageZarrAsync(string? outputDirectory = null, bool pyramidal = false,
+            CancellationToken cancellationToken = default)
+        {
+            return CaptureZarrAsync(outputDirectory, pyramidal, cancellationToken);
+        }
+
+        internal static string? TakeImageZarrSynchronously(string? outputDirectory = null, bool pyramidal = false) =>
+            CaptureZarrAsync(outputDirectory, pyramidal, CancellationToken.None, synchronousCapture: true).GetAwaiter().GetResult();
+
+        /// <exception cref="CameraStackInterruptedException">The capture was interrupted and its completed slices were saved.</exception>
+        public static async Task<string?> TakeImageStackZarrAsync(double upperLimit, double lowerLimit, double interval,
+            string? outputDirectory = null, bool pyramidal = false, IProgress<int>? progress = null,
+            CancellationToken cancellationToken = default) =>
+            (await TakeImageStackAsync(upperLimit, lowerLimit, interval, CancellationToken.None,
+                true, outputDirectory, pyramidal, progress, cancellationToken))?.Path;
+
+        /// <exception cref="CameraStackInterruptedException">The capture was interrupted and its completed slices were saved.</exception>
+        public static async Task<(string Path, long UncompressedBytes)?> TakeImageStackTiffAsync(
+            double upperLimit, double lowerLimit, double interval, string? outputDirectory = null,
+            bool pyramidal = false, IProgress<int>? progress = null, CancellationToken cancellationToken = default)
+        {
+            var saved = await TakeImageStackAsync(upperLimit, lowerLimit, interval, CancellationToken.None,
+                false, outputDirectory, pyramidal, progress, cancellationToken);
+            return saved is { } stack ? (stack.Path, stack.UncompressedBytes) : null;
+        }
+
+        /// <summary>Streams a Z-stack to OME-TIFF or OME-Zarr.</summary>
+        /// <remarks>A stop request saves the captured slices. Cancellation discards the acquisition while it is being written.</remarks>
+        /// <exception cref="CameraStackInterruptedException">The capture was interrupted and its completed slices were saved.</exception>
+        /// <exception cref="CameraStackSaveException">Saving failed and the completed slices remain available for recovery.</exception>
+        public static Task<(string Path, long UncompressedBytes, int CapturedSlices)?> TakeImageStackAsync(
+            double upperLimit, double lowerLimit, double interval, CancellationToken stopAndSaveToken,
+            bool omeZarr = false, string? outputDirectory = null, bool pyramidal = false,
+            IProgress<int>? progress = null, CancellationToken cancellationToken = default) =>
+            TakeImageStackAsync(upperLimit, lowerLimit, interval, stopAndSaveToken, omeZarr, outputDirectory,
+                pyramidal, progress, cancellationToken, null);
+
+        internal static Task<(string Path, long UncompressedBytes, int CapturedSlices)?> TakeImageStackAsync(
+            double upperLimit, double lowerLimit, double interval, CancellationToken stopAndSaveToken,
+            bool omeZarr, string? outputDirectory, bool pyramidal, IProgress<int>? progress,
+            CancellationToken cancellationToken, IProgress<(string Message, long Completed, long? Total)>? finalizationProgress,
+            double? exposureMilliseconds = null, string? filenamePrefix = null, Action<double, double>? exposureApplied = null) =>
+            CaptureZStackAsync(upperLimit, lowerLimit, interval, stopAndSaveToken, omeZarr, outputDirectory, pyramidal,
+                progress, cancellationToken, finalizationProgress, exposureMilliseconds, filenamePrefix, exposureApplied);
+
+        private static async Task<(string Path, long UncompressedBytes, int CapturedSlices)?> CaptureZStackAsync(
+            double upperLimit, double lowerLimit, double interval, CancellationToken stopAndSaveToken,
+            bool omeZarr, string? outputDirectory, bool pyramidal, IProgress<int>? progress,
+            CancellationToken cancellationToken, IProgress<(string Message, long Completed, long? Total)>? finalizationProgress,
+            double? exposureMilliseconds = null, string? filenamePrefix = null, Action<double, double>? exposureApplied = null,
+            bool synchronousCapture = false)
+        {
+            if (!HasDirectCamera)
+                throw new NotSupportedException("Capturing a stack requires Python Microscope, Micro-Manager or a simulated camera.");
+            int planeCount = GetStackPlaneCount(upperLimit, lowerLimit, interval);
+            if (exposureMilliseconds is double requestedExposure)
+                ValidateCameraExposureMilliseconds(requestedExposure);
+            BeginCameraAcquisition();
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (stopAndSaveToken.IsCancellationRequested)
+                    return null;
+                string? output = GetAcquisitionPath(outputDirectory, omeZarr ? ".ome.zarr" : ".ome.tif", filenamePrefix);
+                if (output == null)
+                    return null;
+
+                string frameName = Path.GetRandomFileName() + ".ome.tif";
+                CameraFrameLayout? frameLayout = null;
+                var elapsed = new Stopwatch();
+                (Exception Error, double? RequestedFocus)? interruption = null;
+
+                ValueTask<BioImage?> Capture(int z)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (stopAndSaveToken.IsCancellationRequested)
+                        return ValueTask.FromResult<BioImage?>(null);
+                    if (z == 0 && exposureMilliseconds is double acquisitionExposure)
+                        ApplyAcquisitionExposureMilliseconds(acquisitionExposure, exposureApplied);
+                    double? requestedFocus = Math.Max(lowerLimit, upperLimit - z * interval);
+                    BioImage? frame = null;
+                    try
                     {
-                        Images.AddImage(bm);
-                        App.tabsView.AddTab(bm);
+                        MoveCaptureFocus(requestedFocus.Value, z == 0);
+                        requestedFocus = null;
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (stopAndSaveToken.IsCancellationRequested)
+                            return ValueTask.FromResult<BioImage?>(null);
+                        TimeSpan captureStart = elapsed.Elapsed;
+                        if (z == 0)
+                            elapsed.Start();
+                        frame = CaptureCameraFrame(frameName, captureStart.TotalSeconds);
+                        var current = CameraFrameLayout.Read(frame);
+                        frameLayout?.ValidateNext(current);
+                        frameLayout ??= current;
+                        return ValueTask.FromResult<BioImage?>(frame);
                     }
-                    if (save)
-                        BioImage.SaveAsync(file + ".ome.tif", bm.ID,0,true);
+                    catch (Exception ex)
+                    {
+                        frame?.Dispose();
+                        if (ex is OperationCanceledException or OutOfMemoryException)
+                            throw;
+                        interruption = (ex, requestedFocus);
+                        return ValueTask.FromResult<BioImage?>(null);
+                    }
                 }
-                else
+
+                var series = new CameraSeries(planeCount, 1, interval, TimeSpan.Zero, exposureMilliseconds);
+                var (bytes, capturedSlices) = await SaveCameraSeriesAsync(output, series, omeZarr, pyramidal, Capture, progress,
+                    cancellationToken, finalizationProgress, synchronousCapture).ConfigureAwait(false);
+                if (interruption is { } failure)
                 {
-                    bi.Buffers.AddRange(bm.Buffers);
+                    if (capturedSlices == 0)
+                        ExceptionDispatchInfo.Throw(failure.Error);
+                    throw new CameraStackInterruptedException(output, bytes, capturedSlices, planeCount,
+                        failure.Error, failure.RequestedFocus);
                 }
-                currentImage = bm;
-                if (bi == null)
-                    return bm;
-                else
-                    return bi;
+                return capturedSlices == 0 ? null : (output, bytes, capturedSlices);
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+            }
+        }
+
+        public static Task<(string Path, long UncompressedBytes)?> TakeTimeLapseAsync(int timepoints,
+            TimeSpan interval, bool omeZarr = false, string? outputDirectory = null, bool pyramidal = false,
+            (double UpperLimit, double LowerLimit, double Step)? zStack = null, IProgress<int>? progress = null,
+            CancellationToken cancellationToken = default) =>
+            TakeTimeLapseAsync(timepoints, interval, CancellationToken.None, omeZarr, outputDirectory, pyramidal,
+                zStack, progress, cancellationToken);
+
+        /// <summary>Streams a time-lapse to OME-TIFF or OME-Zarr.</summary>
+        /// <remarks>
+        /// Requesting a stop saves the complete time points, including a Z-stack already in progress.
+        /// Cancellation discards the acquisition while the output is still being written.
+        /// </remarks>
+        /// <exception cref="CameraTimeLapseInterruptedException">A camera read or focus move failed with saved time points or recoverable slices.</exception>
+        /// <exception cref="CameraTimeLapseSaveException">Saving failed and completed time points or slices remain available for recovery.</exception>
+        public static async Task<(string Path, long UncompressedBytes)?> TakeTimeLapseAsync(int timepoints,
+            TimeSpan interval, CancellationToken stopAndSaveToken, bool omeZarr = false, string? outputDirectory = null,
+            bool pyramidal = false, (double UpperLimit, double LowerLimit, double Step)? zStack = null,
+            IProgress<int>? progress = null, CancellationToken cancellationToken = default)
+        {
+            var saved = await TakeTimeLapseAsync(timepoints, interval, stopAndSaveToken, omeZarr, outputDirectory,
+                pyramidal, zStack, progress, cancellationToken, null);
+            return saved is { } result ? (result.Path, result.UncompressedBytes) : null;
+        }
+
+        internal static async Task<(string Path, long UncompressedBytes, int CapturedTimePoints)?> TakeTimeLapseAsync(int timepoints,
+            TimeSpan interval, CancellationToken stopAndSaveToken, bool omeZarr, string? outputDirectory,
+            bool pyramidal, (double UpperLimit, double LowerLimit, double Step)? zStack, IProgress<int>? progress,
+            CancellationToken cancellationToken, IProgress<(string Message, long Completed, long? Total)>? finalizationProgress,
+            IProgress<(int Timepoint, TimeSpan Remaining)>? waitProgress = null, double? exposureMilliseconds = null,
+            string? filenamePrefix = null, Action<double, double>? exposureApplied = null)
+        {
+            if (!HasDirectCamera)
+                throw new NotSupportedException("Time-lapse capture requires Python Microscope, Micro-Manager or a simulated camera.");
+            ArgumentOutOfRangeException.ThrowIfLessThan(timepoints, 2);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
+            if (exposureMilliseconds is double requestedExposure)
+                ValidateCameraExposureMilliseconds(requestedExposure);
+            int planes = zStack is { } bounds ? GetStackPlaneCount(bounds.UpperLimit, bounds.LowerLimit, bounds.Step) : 1;
+            var series = new CameraSeries(planes, timepoints, zStack?.Step ?? 0, interval, exposureMilliseconds);
+
+            BeginCameraAcquisition();
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (stopAndSaveToken.IsCancellationRequested)
+                    return null;
+                string? output = GetAcquisitionPath(outputDirectory, omeZarr ? ".ome.zarr" : ".ome.tif", filenamePrefix);
+                if (output == null)
+                    return null;
+
+                string frameName = Path.GetRandomFileName() + ".ome.tif";
+                var elapsed = new Stopwatch();
+                TimeSpan previousTimepoint = TimeSpan.Zero;
+                CameraFrameLayout? frameLayout = null;
+                (Exception Error, int Z, int T, double? RequestedFocus)? interruption = null;
+                // A stop request wakes the interval delay. The current time point and the file writers still use the discard token.
+                using var wake = stopAndSaveToken.CanBeCanceled
+                    ? CancellationTokenSource.CreateLinkedTokenSource(stopAndSaveToken, cancellationToken) : null;
+                async ValueTask<BioImage?> Capture(int index)
+                {
+                    var (z, t) = series.GetCoordinates(index);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (z == 0 && stopAndSaveToken.IsCancellationRequested)
+                        return null;
+                    if (index == 0 && exposureMilliseconds is double acquisitionExposure)
+                        ApplyAcquisitionExposureMilliseconds(acquisitionExposure, exposureApplied);
+                    if (zStack is { } range)
+                    {
+                        double focus = Math.Max(range.LowerLimit, range.UpperLimit - z * range.Step);
+                        try
+                        {
+                            MoveCaptureFocus(focus, index == 0);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                        {
+                            interruption = (ex, z, t, focus);
+                            return null;
+                        }
+                    }
+                    if (z == 0 && t > 0)
+                    {
+                        TimeSpan remaining = interval - (elapsed.Elapsed - previousTimepoint);
+                        bool showCountdown = waitProgress != null && remaining >= TimeSpan.FromSeconds(1);
+                        double maximumDelayMilliseconds = showCountdown ? 1000 : 3_600_000;
+                        try
+                        {
+                            while (remaining > TimeSpan.Zero)
+                            {
+                                if (showCountdown)
+                                {
+                                    waitProgress!.Report((t + 1, remaining));
+                                    remaining = interval - (elapsed.Elapsed - previousTimepoint);
+                                    if (remaining <= TimeSpan.Zero)
+                                        break;
+                                }
+                                await Task.Delay(TimeSpan.FromMilliseconds(Math.Clamp(remaining.TotalMilliseconds, 1,
+                                    maximumDelayMilliseconds)),
+                                    wake?.Token ?? cancellationToken);
+                                remaining = interval - (elapsed.Elapsed - previousTimepoint);
+                            }
+                        }
+                        catch (OperationCanceledException) when (stopAndSaveToken.IsCancellationRequested
+                            && !cancellationToken.IsCancellationRequested)
+                        {
+                            return null;
+                        }
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (stopAndSaveToken.IsCancellationRequested)
+                            return null;
+                        if (showCountdown)
+                        {
+                            waitProgress!.Report((t + 1, TimeSpan.Zero));
+                            await Task.Yield();
+                        }
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (z == 0 && stopAndSaveToken.IsCancellationRequested)
+                        return null;
+                    TimeSpan captureStart = elapsed.Elapsed;
+                    if (index == 0)
+                        elapsed.Start();
+                    if (z == 0)
+                        previousTimepoint = captureStart;
+                    BioImage? frame = null;
+                    try
+                    {
+                        frame = CaptureCameraFrame(frameName, captureStart.TotalSeconds);
+                        var current = CameraFrameLayout.Read(frame);
+                        frameLayout?.ValidateNext(current);
+                        frameLayout ??= current;
+
+                        return frame;
+                    }
+                    catch (Exception ex)
+                    {
+                        frame?.Dispose();
+                        if (ex is OperationCanceledException or OutOfMemoryException)
+                            throw;
+                        interruption = (ex, z, t, null);
+                        return null;
+                    }
+                }
+
+                CameraSeriesCheckpoint.PendingCapture? pendingStack = null;
+                var (bytes, capturedFrames) = await SaveCameraSeriesAsync(output, series, omeZarr, pyramidal, Capture, progress,
+                    cancellationToken, finalizationProgress, pendingStackReady: stack => pendingStack = stack);
+                int capturedTimePoints = series.CompletedTimepoints(capturedFrames);
+
+                if (interruption is { } failure)
+                {
+                    if (capturedTimePoints == 0 && pendingStack == null)
+                        ExceptionDispatchInfo.Throw(failure.Error);
+                    throw new CameraTimeLapseInterruptedException(output, bytes, capturedTimePoints, failure.T + 1, failure.Z + 1,
+                        failure.Error, failure.RequestedFocus, pendingStack);
+                }
+                return capturedTimePoints == 0 ? null : (output, bytes, capturedTimePoints);
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+            }
+        }
+
+        private static async Task<(long UncompressedBytes, int CapturedFrames)> SaveCameraSeriesAsync(string output, CameraSeries series, bool zarr,
+            bool pyramidal, Func<int, ValueTask<BioImage?>> capture, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<(string Message, long Completed, long? Total)>? finalizationProgress, bool synchronousCapture = false,
+            Action<CameraSeriesCheckpoint.PendingCapture>? pendingStackReady = null)
+        {
+            if (!zarr)
+                return await CameraTiff.SaveSeriesAsync(output, series, pyramidal, capture, progress, cancellationToken,
+                    finalizationProgress, writeFramesOnCaller: synchronousCapture, pendingStackReady).ConfigureAwait(false);
+
+            var saved = await CameraZarr.SaveSeriesAsync(output, series, pyramidal, capture, progress, cancellationToken,
+                finalizationProgress, synchronousCapture, pendingStackReady).ConfigureAwait(false);
+            if (saved == null)
+                return default;
+            var size = saved.Image;
+            long bytes = checked((long)size.SizeX * size.SizeY * size.SizeC * size.SizeZ * size.SizeT * saved.Layout.SampleBytes);
+            return (bytes, saved.CapturedCount);
+        }
+
+        private static void MoveCaptureFocus(double focus, bool firstPlane)
+        {
+            if (firstPlane && Properties.Settings.Default.PMicroscope)
+                ReadScanStagePosition();
+            if (!Focus.TrySetFocus(focus))
+                throw new IOException("The microscope could not move to the requested focus.");
+            if (Properties.Settings.Default.PycroManager && !Properties.Settings.Default.PMicroscope)
+                MicroManager.core.waitForDevice(MicroManager.core.getFocusDevice());
+        }
+
+        public static Task<string?> TakeTilesZarrAsync(int columns, int rows, string? outputDirectory = null,
+            bool pyramidal = true, IProgress<int>? progress = null, CancellationToken cancellationToken = default)
+        {
+            return TakeTilesAsync(columns, rows, outputDirectory, true, pyramidal, progress, cancellationToken);
+        }
+
+        public static Task<string?> TakeTilesTiffAsync(int columns, int rows, string? outputDirectory = null,
+            bool pyramidal = false, IProgress<int>? progress = null, CancellationToken cancellationToken = default)
+        {
+            return TakeTilesAsync(columns, rows, outputDirectory, false, pyramidal, progress, cancellationToken);
+        }
+
+        public static Task<string?> TakeTilesTiffAsync(int columns, int rows, string? outputDirectory,
+            bool pyramidal, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<CameraTiffMosaicProgress>? finalizationProgress)
+        {
+            return TakeTilesAsync(columns, rows, outputDirectory, false, pyramidal, progress, cancellationToken, finalizationProgress);
+        }
+
+        private static async Task<string?> TakeTilesAsync(int columns, int rows, string? outputDirectory,
+            bool zarr, bool pyramidal, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<CameraTiffMosaicProgress>? finalizationProgress = null) =>
+            (await TakeTileMosaicAsync(columns, rows, outputDirectory, zarr, pyramidal, progress, cancellationToken,
+                finalizationProgress, CancellationToken.None))?.Path;
+
+        internal static async Task<(string Path, int CapturedTiles, int PlannedTiles)?> TakeTileMosaicAsync(int columns, int rows,
+            string? outputDirectory, bool zarr, bool pyramidal, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<CameraTiffMosaicProgress>? finalizationProgress, CancellationToken stopAndSaveToken)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(columns);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rows);
+            var grid = new CameraScanGrid(columns, rows);
+            var fieldSize = viewSize;
+            if (!HasDirectCamera)
+                throw new NotSupportedException("A slide scan requires Python Microscope, Micro-Manager or a simulated camera.");
+            ValidateFieldSize(fieldSize);
+
+            BeginCameraAcquisition();
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (stopAndSaveToken.IsCancellationRequested)
+                    return null;
+                string? output = GetAcquisitionPath(outputDirectory, zarr ? ".ome.zarr" : ".ome.tif");
+                if (output == null)
+                    return null;
+
+                PointD origin = ReadScanStagePosition();
+                ValidateScanBounds(grid, origin, fieldSize);
+                var plan = CreateMosaicPlan(grid, origin, fieldSize, Objectives.GetPosition(), null, pyramidal);
+                return await SaveTileScanAsync(output, plan, zarr, progress, cancellationToken,
+                    finalizationProgress, stopAndSaveToken);
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+            }
+        }
+
+        internal static (CameraScanGrid Grid, PointD FieldSize) GetSlideScanPlan(RectangleD area, int objectiveIndex)
+        {
+            if (!double.IsFinite(area.X) || !double.IsFinite(area.Y)
+                || !double.IsFinite(area.W) || area.W <= 0 || !double.IsFinite(area.H) || area.H <= 0)
+                throw new ArgumentException("Enter a valid slide origin and positive width and height.", nameof(area));
+
+            var fieldSize = GetScanFieldSize(objectiveIndex);
+            var grid = new CameraScanGrid(CameraScanGrid.CountAcross(area.W, fieldSize.X),
+                CameraScanGrid.CountAcross(area.H, fieldSize.Y)) { PhysicalSize = new PointD(area.W, area.H) };
+            ValidateScanBounds(grid, new PointD(area.X, area.Y), fieldSize);
+            return (grid, fieldSize);
+        }
+
+        /// <exception cref="CameraSlideScanInterruptedException">A camera or stage failure interrupted the scan and the acquired fields were saved.</exception>
+        public static Task TakeSlideAsync(string path, RectangleD area, int objectiveIndex, double focus,
+            bool pyramidal = true, IProgress<int>? progress = null, CancellationToken cancellationToken = default)
+        {
+            return TakeSlideAsync(path, area, objectiveIndex, focus, pyramidal, progress, cancellationToken, null);
+        }
+
+        /// <exception cref="CameraSlideScanInterruptedException">A camera or stage failure interrupted the scan and the acquired fields were saved.</exception>
+        public static Task TakeSlideAsync(string path, RectangleD area, int objectiveIndex, double focus,
+            bool pyramidal, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<CameraTiffMosaicProgress>? finalizationProgress) => TakeSlideAsync(path, area, objectiveIndex, focus, pyramidal,
+                progress, cancellationToken, finalizationProgress, CancellationToken.None);
+
+        /// <summary>Acquires a slide mosaic and saves its captured fields when a stop is requested.</summary>
+        /// <returns>The saved mosaic and field counts, or null when the scan stopped before capturing a field.</returns>
+        /// <exception cref="CameraSlideScanInterruptedException">A camera or stage failure interrupted the scan and the acquired fields were saved.</exception>
+        public static Task<(string Path, int CapturedTiles, int PlannedTiles)?> TakeSlideAsync(string path, RectangleD area,
+            int objectiveIndex, double focus, bool pyramidal, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<CameraTiffMosaicProgress>? finalizationProgress, CancellationToken stopAndSaveToken) =>
+            TakeSlideAsync(path, area, objectiveIndex, focus, pyramidal, progress, cancellationToken, finalizationProgress,
+                stopAndSaveToken, null);
+
+        internal static async Task<(string Path, int CapturedTiles, int PlannedTiles)?> TakeSlideAsync(string path, RectangleD area,
+            int objectiveIndex, double focus, bool pyramidal, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<CameraTiffMosaicProgress>? finalizationProgress, CancellationToken stopAndSaveToken, double? exposureMilliseconds,
+            Action<double, double>? exposureApplied = null)
+        {
+            if (!HasDirectCamera)
+                throw new NotSupportedException("A slide scan requires Python Microscope, Micro-Manager or a simulated camera.");
+            if (!double.IsFinite(focus))
+                throw new ArgumentOutOfRangeException(nameof(focus), "Enter a valid focus position.");
+            if (exposureMilliseconds is double requestedExposure)
+                ValidateCameraExposureMilliseconds(requestedExposure);
+            bool zarr = IsZarrMosaicPath(path);
+            var (grid, fieldSize) = GetSlideScanPlan(area, objectiveIndex);
+            var origin = new PointD(area.X, area.Y);
+            var plan = CreateMosaicPlan(grid, origin, fieldSize, objectiveIndex, focus, pyramidal);
+            string output = Path.GetFullPath(path);
+            if (File.Exists(output) || Directory.Exists(output))
+                throw new IOException($"The output already exists: {output}");
+
+            BeginCameraAcquisition();
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (stopAndSaveToken.IsCancellationRequested)
+                    return null;
+                Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+
+                bool ShouldStop()
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return stopAndSaveToken.IsCancellationRequested;
+                }
+
+                bool PrepareFirstField()
+                {
+                    SelectScanObjective(objectiveIndex);
+                    if (ShouldStop())
+                        return false;
+                    MoveScanStage(origin);
+                    VerifyScanPosition(origin, fieldSize, 0, 0);
+                    if (ShouldStop())
+                        return false;
+                    MoveCaptureFocus(focus, firstPlane: false);
+                    if (exposureMilliseconds is double acquisitionExposure)
+                    {
+                        if (ShouldStop())
+                            return false;
+                        ApplyAcquisitionExposureMilliseconds(acquisitionExposure, exposureApplied);
+                    }
+                    return !ShouldStop();
+                }
+
+                return await SaveTileScanAsync(output, plan, zarr, progress, cancellationToken,
+                    finalizationProgress, stopAndSaveToken, requestedExposureMilliseconds: exposureMilliseconds,
+                    prepareFirstField: PrepareFirstField);
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+            }
+        }
+
+        /// <summary>Copies the acquired fields into a new mosaic and acquires the remaining fields from its saved plan.</summary>
+        public static async Task<(string Path, int CapturedTiles, int PlannedTiles)?> ResumeSlideScanAsync(string partialPath,
+            string path, IProgress<int>? progress = null, CancellationToken cancellationToken = default,
+            IProgress<CameraTiffMosaicProgress>? finalizationProgress = null, CancellationToken stopAndSaveToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stopAndSaveToken.IsCancellationRequested)
+                return null;
+            var source = await CameraSeriesPreview.OpenAsync(partialPath);
+            return await ResumeSlideScanAsync(new CameraMosaicReplay(source), path, progress, cancellationToken,
+                finalizationProgress, stopAndSaveToken);
+        }
+
+        internal static async Task<(string Path, int CapturedTiles, int PlannedTiles)?> ResumeSlideScanAsync(CameraMosaicReplay replay,
+            string path, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<CameraTiffMosaicProgress>? finalizationProgress, CancellationToken stopAndSaveToken, bool matchLastExposure = false,
+            Action<double, double>? exposureApplied = null)
+        {
+            if (!HasDirectCamera)
+                throw new NotSupportedException("Slide scan resume requires Python Microscope, Micro-Manager or a simulated camera.");
+            double? exposureMilliseconds = matchLastExposure
+                ? replay.LastFieldUniformExposureMilliseconds ?? throw new InvalidOperationException(
+                    "The last saved field must have the same recorded exposure for every channel.")
+                : null;
+            bool zarr = IsZarrMosaicPath(path);
+            string output = Path.GetFullPath(path);
+            if (File.Exists(output) || Directory.Exists(output))
+                throw new IOException($"Choose a new output path. The file or folder already exists: {output}");
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stopAndSaveToken.IsCancellationRequested)
+                return null;
+            var plan = replay.Plan;
+            if ((uint)plan.ObjectiveIndex >= Objectives.List.Count || Objectives.List[plan.ObjectiveIndex].ToString() != plan.ObjectiveName)
+                throw new InvalidOperationException("The original scan objective does not match the current microscope configuration.");
+            if (plan.AreaWidth.HasValue)
+            {
+                var fieldSize = GetScanFieldSize(plan.ObjectiveIndex);
+                if (fieldSize.X != plan.FieldWidth || fieldSize.Y != plan.FieldHeight)
+                    throw new InvalidOperationException("The original scan objective calibration does not match the current settings.");
+            }
+            ValidateScanBounds(plan.Grid, plan.Origin, plan.FieldSize);
+            if (ReadCameraFrameSize() is { } camera && (camera.Width != plan.FrameWidth || camera.Height != plan.FrameHeight))
+                throw new InvalidOperationException("The current camera dimensions do not match the original scan.");
+
+            BeginCameraAcquisition();
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (stopAndSaveToken.IsCancellationRequested)
+                    return null;
+                Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+                return await SaveTileScanAsync(output, plan, zarr, progress, cancellationToken,
+                    finalizationProgress, stopAndSaveToken, replay, exposureMilliseconds, exposureApplied);
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+            }
+        }
+
+        private static bool IsZarrMosaicPath(string path)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(path);
+            if (path.EndsWith(".ome.zarr", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (path.EndsWith(".ome.tif", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ome.tiff", StringComparison.OrdinalIgnoreCase))
+                return false;
+            throw new ArgumentException("Choose a filename ending in .ome.tif or .ome.zarr.", nameof(path));
+        }
+
+        private static CameraMosaicPlan CreateMosaicPlan(CameraScanGrid grid, PointD origin, PointD fieldSize,
+            int objectiveIndex, double? focus, bool pyramidal) => new(grid.Columns, grid.Rows, origin.X, origin.Y,
+                fieldSize.X, fieldSize.Y, grid.PhysicalSize?.X, grid.PhysicalSize?.Y, objectiveIndex,
+                (uint)objectiveIndex < Objectives.List.Count ? Objectives.List[objectiveIndex].ToString() : "", focus, pyramidal);
+
+        private static void SelectScanObjective(int objectiveIndex)
+        {
+            if (Objectives.GetPosition() == objectiveIndex)
+                return;
+            Objectives.SetPosition(objectiveIndex);
+            if (Properties.Settings.Default.PycroManager)
+                MicroManager.core.waitForConfig(MicroManager.TurretName, MicroManager.Objectives.List[objectiveIndex].Name);
+            if (Objectives.GetPosition() != objectiveIndex)
+                throw new IOException("The microscope did not report the requested objective. Check the objective position.");
+        }
+
+        private static PointD GetScanFieldSize(int objectiveIndex)
+        {
+            if (objectiveIndex < 0 || objectiveIndex >= Objectives.List.Count)
+                throw new ArgumentOutOfRangeException(nameof(objectiveIndex), "Choose a microscope objective.");
+            var objective = Objectives.List[objectiveIndex];
+            var fieldSize = new PointD(objective.ViewWidth, objective.ViewHeight);
+            ValidateFieldSize(fieldSize);
+            return fieldSize;
+        }
+
+        private static void ValidateFieldSize(PointD fieldSize)
+        {
+            if (!double.IsFinite(fieldSize.X) || fieldSize.X <= 0 || !double.IsFinite(fieldSize.Y) || fieldSize.Y <= 0)
+                throw new InvalidOperationException("Set a positive field width and height before scanning.");
+        }
+
+        private static void ValidateScanBounds(CameraScanGrid grid, PointD origin, PointD fieldSize)
+        {
+            _ = grid.TileCount;
+            double lastX = origin.X + (grid.Columns - 1) * fieldSize.X;
+            double lastY = origin.Y + (grid.Rows - 1) * fieldSize.Y;
+            if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y)
+                || !double.IsFinite(lastX) || !double.IsFinite(lastY))
+                throw new ArgumentOutOfRangeException(nameof(origin), "The scan extends beyond valid stage coordinates.");
+            if ((Stage.minX < Stage.maxX && (origin.X < Stage.minX || lastX > Stage.maxX))
+                || (Stage.minY < Stage.maxY && (origin.Y < Stage.minY || lastY > Stage.maxY)))
+                throw new InvalidOperationException("The selected scan extends past the stage limits.");
+        }
+
+        private static async Task<(string Path, int CapturedTiles, int PlannedTiles)?> SaveTileScanAsync(
+            string output, CameraMosaicPlan plan, bool zarr, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<CameraTiffMosaicProgress>? finalizationProgress, CancellationToken stopAndSaveToken,
+            CameraMosaicReplay? replay = null, double? requestedExposureMilliseconds = null, Action<double, double>? exposureApplied = null,
+            Func<bool>? prepareFirstField = null)
+        {
+            var grid = plan.Grid;
+            var origin = plan.Origin;
+            var fieldSize = plan.FieldSize;
+            int copiedFields = replay?.CapturedFields ?? 0;
+            string frameName = Path.GetRandomFileName() + ".ome.tif";
+            bool readPythonFocus = Properties.Settings.Default.PMicroscope;
+            CameraFrameLayout? frameLayout = null;
+            (Exception Error, int Column, int Row)? interruption = null;
+            async ValueTask<BioImage?> CaptureTile(int index)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (stopAndSaveToken.IsCancellationRequested)
+                    return null;
+                if (replay != null && index < copiedFields)
+                    return await Task.Run(() => replay.ReadFieldAsync(index, cancellationToken), cancellationToken);
+                if (index == 0 && prepareFirstField != null && !prepareFirstField())
+                    return null;
+                var (column, row) = grid.GetTile(index);
+                BioImage? frame = null;
+                try
+                {
+                    var target = new PointD(origin.X + column * fieldSize.X, origin.Y + row * fieldSize.Y);
+                    bool firstResumedField = replay != null && index == copiedFields;
+                    if (firstResumedField)
+                        SelectScanObjective(plan.ObjectiveIndex);
+                    if (index != 0)
+                        MoveScanStage(target);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (index != 0 || readPythonFocus)
+                        VerifyScanPosition(target, fieldSize, column, row, readPythonFocus);
+                    if (firstResumedField)
+                        MoveCaptureFocus(plan.Focus!.Value, firstPlane: false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (firstResumedField && requestedExposureMilliseconds is double exposure)
+                    {
+                        if (stopAndSaveToken.IsCancellationRequested)
+                            return null;
+                        ApplyAcquisitionExposureMilliseconds(exposure, exposureApplied);
+                    }
+                    frame = CaptureCameraFrame(frameName);
+                    var current = CameraFrameLayout.Read(frame);
+                    if (frame.Buffers[0].Plane is CameraPlane plane)
+                        plane.RequestedExposureMilliseconds = requestedExposureMilliseconds;
+                    if (replay != null)
+                        replay.ValidateCameraFrame(frame, current);
+                    else
+                    {
+                        frameLayout?.ValidateNext(current);
+                        frameLayout ??= current;
+                    }
+                    var position = frame.Volume.Location;
+                    SetCameraCalibration(frame,
+                        new RectangleD(position.X, position.Y, fieldSize.X, fieldSize.Y), frame.PhysicalSizeZ);
+                    return frame;
+                }
+                catch (Exception ex)
+                {
+                    frame?.Dispose();
+                    if (ex is OperationCanceledException or OutOfMemoryException)
+                        throw;
+                    interruption = (ex, column, row);
+                    return null;
+                }
+            }
+
+            var editableRois = replay == null ? null : await replay.ReadEditableRoisAsync(cancellationToken);
+            int captured = zarr
+                ? (await CameraZarr.SaveMosaicAsync(output, plan, plan.Pyramidal, CaptureTile, progress, cancellationToken,
+                    copiedFields, editableRois: editableRois, recordRecovery: true))?.CapturedCount ?? 0
+                : await CameraTiff.SaveMosaicAsync(output, plan, CaptureTile, progress, cancellationToken,
+                    finalizationProgress, copiedFields, editableRois, recordRecovery: true);
+            if (interruption is { } failure)
+            {
+                if (captured == 0)
+                    ExceptionDispatchInfo.Throw(failure.Error);
+                throw new CameraSlideScanInterruptedException(output, captured, grid.TileCount, failure.Row + 1, failure.Column + 1, failure.Error);
+            }
+            return captured == 0 ? null : (output, captured, grid.TileCount);
+        }
+
+        private static void VerifyScanPosition(PointD target, PointD fieldSize, int column, int row, bool readPythonFocus = false)
+        {
+            PointD actual;
+            if (readPythonFocus)
+            {
+                // Refresh the cached X, Y and focus together before the Python camera frame uses them.
+                if (!pMicroscope.GetPosition3D(out Point3D position, true))
+                    throw new IOException("Python Microscope did not report the stage position and focus.");
+                actual = new PointD(position.X, position.Y);
             }
             else
             {
-                if (Function.Functions.ContainsKey("TakeImage"))
-                {
-                    App.imager.PerformFunction(Function.Functions["TakeImage"]);
+                actual = ReadScanStagePosition();
+            }
+            // The stage must reach the requested grid cell before its pixels are written there.
+            if (!(Math.Abs(actual.X - target.X) < fieldSize.X / 2 && Math.Abs(actual.Y - target.Y) < fieldSize.Y / 2))
+                throw new IOException($"The stage did not reach tile {column + 1}, {row + 1}.");
+        }
+
+        private static PointD ReadScanStagePosition()
+        {
+            if (!Properties.Settings.Default.PMicroscope)
+                return Stage.GetPosition(true);
+            if (!pMicroscope.GetPosition(out PointD position, true))
+                throw new IOException("Python Microscope did not report a stage position.");
+            return position;
+        }
+
+        private static void MoveScanStage(PointD target)
+        {
+            if (!Stage.TrySetPosition(target.X, target.Y))
+                throw new IOException("The microscope could not move the stage.");
+            if (Properties.Settings.Default.PycroManager && !Properties.Settings.Default.PMicroscope)
+                MicroManager.core.waitForDevice(MicroManager.core.getXYStageDevice());
+        }
+
+        private static async Task<string?> CaptureZarrAsync(string? outputDirectory, bool pyramidal,
+            CancellationToken cancellationToken, bool synchronousCapture = false)
+        {
+            if (!HasDirectCamera)
+                throw new NotSupportedException("OME-Zarr capture requires Python Microscope, Micro-Manager or a simulated camera.");
+            BeginCameraAcquisition();
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string? output = GetAcquisitionPath(outputDirectory, ".ome.zarr");
+                if (output == null)
                     return null;
-                }
-                else
-                {
-                    MessageBox.Show("Go to Microscope Setup to set 'TakeImage' function eg. a Button shortcut or GUI recording. Or set camera simulation on & set Camera image.", "Function 'TakeImage' not defined.");
-                    return null;
-                }
+
+                string frameName = Path.GetRandomFileName() + ".ome.tif";
+                await CameraZarr.SaveAsync(output, 1, 0, pyramidal, _ => CaptureCameraFrame(frameName), null,
+                    cancellationToken, synchronousCapture).ConfigureAwait(false);
+                return output;
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
             }
         }
-        /// This function takes a stack of images from the camera and returns a BioImage object
-        /// 
-        /// @return A BioImage object.
+
+        private static BioImage CaptureCameraFrame(string name, double? elapsedSeconds = null)
+        {
+            var acquisitionStartUtc = DateTimeOffset.UtcNow;
+            if (Properties.Settings.Default.PMicroscope)
+                return CapturePythonFrame(name, acquisitionStartUtc, elapsedSeconds);
+            if (Properties.Settings.Default.SimulateCamera)
+                return CaptureSimulatedFrame(name, acquisitionStartUtc, elapsedSeconds);
+
+            BioImage image = MicroManager.TakeImage(name);
+            try
+            {
+                SetFrameCoordinates(image, image.Volume.Location, MicroManager.core.getExposure() / 1000,
+                    acquisitionStartUtc, elapsedSeconds);
+                return image;
+            }
+            catch
+            {
+                image.Dispose();
+                throw;
+            }
+        }
+
+        private static BioImage CapturePythonFrame(string name, DateTimeOffset acquisitionStartUtc, double? elapsedSeconds)
+        {
+            if (!Enum.TryParse(Properties.Settings.Default.PCameraFormat, out PixelFormat format)
+                || !Enum.IsDefined(format))
+                throw new InvalidOperationException("Set a valid Python camera pixel format in Microscope Setup.");
+
+            string rawPath = Path.Combine(Path.GetTempPath(), "bioimager-" + Guid.NewGuid().ToString("N"));
+            var image = new BioImage(name);
+            try
+            {
+                var (width, height, exposureSeconds) = pMicroscope.CaptureImage(rawPath);
+
+                byte[] bytes = File.ReadAllBytes(rawPath);
+                long rowBytes = ((long)width * Bitmap.GetPixelFormatSize(format) + 7) / 8;
+                if (bytes.LongLength != checked(rowBytes * height))
+                    throw new InvalidDataException("Python Microscope returned a frame that does not match the configured pixel format.");
+                var buffer = new Bitmap(name, width, height, format, bytes, new ZCT(), 0);
+                image.Buffers.Add(buffer);
+                SetFrameCoordinates(image, GetPosition(), exposureSeconds, acquisitionStartUtc, elapsedSeconds);
+                SetCameraCalibration(image, GetViewRectangle(false), 0);
+                return image;
+            }
+            catch
+            {
+                image.Dispose();
+                throw;
+            }
+            finally
+            {
+                File.Delete(rawPath);
+            }
+        }
+
+        private static BioImage CaptureSimulatedFrame(string name, DateTimeOffset acquisitionStartUtc, double? elapsedSeconds)
+        {
+            var source = MicroscopeSetup.simImage;
+            if (source == null || source.Buffers.Count == 0)
+                throw new InvalidOperationException("Select a simulated camera image in Microscope Setup.");
+
+            var image = new BioImage(name);
+            try
+            {
+                for (int c = 0; c < source.SizeC; c++)
+                {
+                    image.Buffers.Add(source.Buffers[source.GetFrameIndex(0, c, 0)].Copy());
+                    if (c < source.Channels.Count)
+                        image.Channels.Add(source.Channels[c].Copy());
+                }
+                SetFrameCoordinates(image, GetPosition(), Volatile.Read(ref simulatedCameraExposureMilliseconds) / 1000,
+                    acquisitionStartUtc, elapsedSeconds);
+                SetCameraCalibration(image, GetViewRectangle(true), source.PhysicalSizeZ);
+                return image;
+            }
+            catch
+            {
+                image.Dispose();
+                throw;
+            }
+        }
+
+        private static void SetFrameCoordinates(BioImage image, Point3D position, double exposureSeconds,
+            DateTimeOffset acquisitionStartUtc, double? elapsedSeconds)
+        {
+            if (image.Buffers.Count == 0)
+                throw new InvalidOperationException("The camera returned no image planes.");
+
+            image.UpdateCoords(1, image.Buffers.Count, 1, BioImage.Order.CZT);
+            for (int c = 0; c < image.Buffers.Count; c++)
+            {
+                var plane = image.Buffers[c];
+                plane.Coordinate = new ZCT(0, c, 0);
+                plane.Plane = new CameraPlane(acquisitionStartUtc, elapsedSeconds)
+                    { Coordinate = plane.Coordinate, Location = position, Exposure = exposureSeconds };
+                plane.Stats ??= Statistics.FromBytes(plane);
+                if (c >= image.Channels.Count)
+                    image.Channels.Add(new Channel(c, plane.BitsPerPixel, plane.RGBChannelsCount));
+            }
+            image.Volume.Location = position;
+            image.littleEndian = true;
+        }
+
+        private static void SetCameraCalibration(BioImage image, RectangleD view, double zSpacing)
+        {
+            var position = image.Volume.Location;
+            var resolution = new Resolution(image.SizeX, image.SizeY, image.Buffers[0].PixelFormat,
+                view.W / image.SizeX, view.H / image.SizeY, zSpacing, position.X, position.Y, position.Z);
+            if (image.Resolutions.Count == 0)
+                image.Resolutions.Add(resolution);
+            else
+                image.Resolutions[0] = resolution;
+            image.Volume.Width = view.W;
+            image.Volume.Height = view.H;
+        }
+
+        private static void ShowAcquisition(BioImage image)
+        {
+            BioImage.AutoThreshold(image, false);
+            image.StackThreshold(image.bitsPerPixel > 8);
+            Images.AddImage(image);
+            App.tabsView?.AddTab(image);
+        }
+
         public static BioImage TakeImageStack()
         {
             return TakeImageStack(UpperLimit, LowerLimit, fInterVal);
         }
-        static FileSystemWatcher watcher = new FileSystemWatcher();
-        /// This function is called when the user clicks the "Start" button. It gets the folder path from
-       /// the textbox, sets the watcher's path to that folder, and enables the watcher.
-        public static void Watcher()
+
+        public static BioImage TakeImageStack(double upperLimit, double lowerLimit, double interval)
         {
-            string s = GetFolder();
-            watcher.Created += fileSystemWatcher1_Created;
-            watcher.Path = s;
-            watcher.BeginInit();
-            watcher.EnableRaisingEvents = true;
-            watcher.EndInit();
+            return TakeImageStack(upperLimit, lowerLimit, interval, null, false);
         }
-        static BioImage bi;
-        static BioImage currentImage;
-        static bool imagingStack = false;
-        static List<BioImage> images = new List<BioImage>();
-        static Dictionary<int,string> locked = new Dictionary<int, string>();
-        /// We wait till the new file is no longer written into
-        static void LockWait()
+
+        internal static int GetStackPlaneCount(double upperLimit, double lowerLimit, double interval)
         {
-            do
-            {
-                Thread.Sleep(50);
-                for (int i = 0; i < locked.Count; i++)
-                {
-                    //We wait till the new file is no longer written into.
-                    do
-                    {
-                        List<Process> pr = FileUtil.Locking(locked[i]);
-                        FileInfo fi = new FileInfo(locked[i]);
-                        if (pr.Count == 0 && fi.Length > 0)
-                            break;
-                        fi = null;
-                    } while (true);
-                }
-            } while (imagingStack);
+            if (!double.IsFinite(upperLimit) || !double.IsFinite(lowerLimit) || upperLimit < lowerLimit)
+                throw new ArgumentException("The upper focus limit must be at or above the lower limit.");
+            if (!double.IsFinite(interval) || interval <= 0)
+                throw new ArgumentException("The focus interval must be greater than zero.");
+
+            double steps = (upperLimit - lowerLimit) / interval;
+            if (!double.IsFinite(steps) || steps >= int.MaxValue)
+                throw new ArgumentException("The focus interval produces too many planes.");
+            // Treat a quotient within floating-point error of an integer as an exact step.
+            double nearest = Math.Round(steps);
+            double tolerance = 4 * (Math.BitIncrement(steps) - steps);
+            return checked(1 + (int)(Math.Abs(steps - nearest) <= tolerance ? nearest : Math.Floor(steps)));
         }
-        /// It creates a new thread and starts it. The thread will call the LockWait function
-        private static void WaitLocking()
+
+        internal static BioImage TakeImageStack(double upperLimit, double lowerLimit, double interval,
+            string? outputDirectory, bool pyramidal)
         {
-            System.Threading.Thread t = new Thread(LockWait);
-            t.Start();
+            var saved = SaveImageStackSynchronously(upperLimit, lowerLimit, interval, outputDirectory, pyramidal);
+            return saved is { } acquisition ? OpenSavedTiffStack(acquisition.Path) : null;
         }
-        /// If the program is not in the microscope mode, then we will add the file to the locked list
-        /// 
-        /// @param sender The object that raised the event.
-        /// @param FileSystemEventArgs 
-        /// 
-        /// @return The file path of the image that was just created.
-        private static void fileSystemWatcher1_Created(object sender, FileSystemEventArgs e)
+
+        internal static (string Path, long UncompressedBytes, int CapturedSlices)? SaveImageStackSynchronously(
+            double upperLimit, double lowerLimit, double interval, string? outputDirectory = null, bool pyramidal = false,
+            bool omeZarr = false)
         {
-            if (!Properties.Settings.Default.PMicroscope)
-            {
-                //We will only open files with an extension
-                if (!Path.HasExtension(e.FullPath))
-                    return;
-                locked.Add(ImageCount-1,e.FullPath);
-            }
+            // Camera calls must stay on the invoking thread, including when a shortcut blocks the UI.
+            return CaptureZStackAsync(upperLimit, lowerLimit, interval, CancellationToken.None,
+                omeZarr, outputDirectory, pyramidal, progress: null, cancellationToken: CancellationToken.None,
+                finalizationProgress: null, synchronousCapture: true).GetAwaiter().GetResult();
         }
-        /// It takes an image stack from the microscope and adds it to the viewer. 
-        /// 
-        /// The function is called from the main thread and it's purpose is to take an image stack from
-        /// the microscope and add it to the viewer. 
-        /// @param UpperLimit The upper limit of the stack
-        /// @param LowerLimit The lowest focus position
-        /// @param interval The interval between each image.
-        /// 
-        /// @return A BioImage object.
-        public static BioImage TakeImageStack(double UpperLimit, double LowerLimit, double interval)
+
+        internal static BioImage OpenSavedTiffStack(string path)
         {
-            imagingStack = true;
-            //We start the locking wait loop
-            WaitLocking();
-            bi = new BioImage(Properties.Settings.Default.ImageName);
-            watcher.Path = GetFolder();
-            Focus.SetFocus(UpperLimit);
-            double d = UpperLimit - LowerLimit;
-            double dd = d / interval;
-            for (int i = 0; i < dd; i++)
-            {
-                TakeImage();
-                //If this is the last image we don't need to move the focus. 
-                if (i < dd)
-                    Focus.SetFocus(Focus.GetFocus() - fInterVal);
-                Application.DoEvents();
-            }
-            //If we are using the imaging application to take images we need to add them to the viewer as the filesystemwatcher
-            //can't add them due to thread access violation
-            if (!Properties.Settings.Default.PMicroscope)
-            {
-                //First we wait till all the images are loaded
-                do
-                {
-                    Thread.Sleep(100);
-                    Application.DoEvents();
-                } while (bi.Buffers.Count < (int)dd);
-            }
-            
-            bi.UpdateCoords(bi.Buffers.Count, 1, 1);
-            for (int c = 0; c < bi.Buffers[0].RGBChannelsCount; c++)
-            {
-                bi.Channels.Add(new Channel(c, bi.bitsPerPixel, bi.Buffers[c].RGBChannelsCount));
-            }
-            //Set the physical size based on objective view
-            RectangleD rec = GetObjectiveViewRectangle();
-            /*
-            bi.StageSizeX = rec.X;
-            bi.StageSizeY = rec.Y;
-            bi.StageSizeZ = UpperLimit;
-            */
-            bi.Resolutions.Add(new Resolution(bi.SizeX, bi.SizeY, bi.Buffers[0].PixelFormat,
-                rec.W / bi.SizeX, rec.H / bi.SizeY, (UpperLimit - LowerLimit) / bi.SizeZ, rec.X,rec.Y,UpperLimit));
-            bi.Volume = new VolumeD(new Point3D(bi.StageSizeX, bi.StageSizeY, bi.StageSizeZ),new Point3D(bi.SizeX * bi.PhysicalSizeX, bi.SizeY * bi.PhysicalSizeY, bi.StageSizeZ * bi.PhysicalSizeZ));
-            BioImage.AutoThreshold(bi, false);
-            if (bi.bitsPerPixel > 8)
-                bi.StackThreshold(true);
-            else
-                bi.StackThreshold(false);
-            Images.AddImage(bi);
-            App.tabsView.AddTab(bi);
-            imagingStack = false;
-            currentImage = bi;
-            images.Clear();
-            locked.Clear();
-            ImageCount = 0;
-            return bi;
+            var stack = BioImage.OpenOME(path, 0, tab: false, addToImages: false, tile: false,
+                0, 0, 256, 256)
+                ?? throw new IOException($"The Z-stack was saved to {path}, but the reader could not open it.");
+            ShowAcquisition(stack);
+            return stack;
         }
-        /// It takes a number of images in a grid pattern
-        /// 
-        /// @param width The number of tiles in the x direction
-        /// @param height The number of fields to take in the y direction
+
         public static BioImage[] TakeTiles(int width, int height, bool save = true, bool addToImages = true, bool newTab = false)
         {
-            List<BioImage> ims = new List<BioImage>();
-            imagingStack = false;
-            bool leftright = false;
+            List<BioImage> captures = new List<BioImage>();
+            bool moveRight = true;
             if (Properties.Settings.Default.PMicroscope)
             {
-                Point3D p = Microscope.GetPosition();
-                //We ensure that the cached position is same as actual position
-                Microscope.SetPosition(p);
+                Point3D position = GetPosition();
+                // Refresh the position cached by the Python stage.
+                SetPosition(position);
             }
             for (int y = 0; y < height; y++)
             {
                 if (y != 0)
+                    MoveFieldDown();
+                for (int x = 0; x < width; x++)
                 {
-                    Microscope.MoveFieldDown();
-                }
-                leftright = !leftright;
-                ims.Add(Microscope.TakeImage(save, addToImages, newTab));
-                for (int x = 0; x < width - 1; x++)
-                {
-                    if (leftright)
+                    if (x != 0)
                     {
-                        Microscope.MoveFieldRight();
+                        if (moveRight)
+                            MoveFieldRight();
+                        else
+                            MoveFieldLeft();
                     }
-                    else
-                    {
-                        Microscope.MoveFieldLeft();
-                    }
-                    ims.Add(Microscope.TakeImage(save,addToImages,newTab));
+                    var image = TakeImage(save, addToImages, newTab);
+                    if (image != null)
+                        captures.Add(image);
+                    else if (HasDirectCamera)
+                        return captures.ToArray();
                 }
+                moveRight = !moveRight;
             }
-            //If we are using the imaging application to take images we need to add them to the viewer as the filesystemwatcher
-            //can't add them due to thread access violation
-            if(!Properties.Settings.Default.PMicroscope)
-            {
-                //First we wait till all the images are loaded
-                do
-                {
-                    Application.DoEvents();
-                } while (images.Count < width * height);
-                for (int i = 0; i < images.Count; i++)
-                {
-                    App.viewer.AddImage(images[i]);
-                }
-                images.Clear();
-            }
-            imagingStack = false;
-            return ims.ToArray();
+            return captures.ToArray();
         }
         /// It returns a rectangle that represents the viewable area of the current objective
         /// 

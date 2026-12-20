@@ -469,6 +469,78 @@ namespace BioImager.Properties {
         
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool CaptureAsOmeZarr {
+            get {
+                return ((bool)(this["CaptureAsOmeZarr"]));
+            }
+            set {
+                this["CaptureAsOmeZarr"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool CapturePyramidal {
+            get {
+                return ((bool)(this["CapturePyramidal"]));
+            }
+            set {
+                this["CapturePyramidal"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string LastCameraCapturePath {
+            get {
+                return ((string)(this["LastCameraCapturePath"]));
+            }
+            set {
+                this["LastCameraCapturePath"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string LastCameraCaptureExtent {
+            get {
+                return ((string)(this["LastCameraCaptureExtent"]));
+            }
+            set {
+                this["LastCameraCaptureExtent"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string LastSlideScanPath {
+            get {
+                return ((string)(this["LastSlideScanPath"]));
+            }
+            set {
+                this["LastSlideScanPath"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("False")]
+        public bool LastSlideScanPartial {
+            get {
+                return ((bool)(this["LastSlideScanPartial"]));
+            }
+            set {
+                this["LastSlideScanPartial"] = value;
+            }
+        }
+
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
         [global::System.Configuration.DefaultSettingValueAttribute("")]
         public string ImagingPath {
             get {

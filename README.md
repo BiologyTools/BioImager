@@ -51,13 +51,29 @@ Microscope.TakeTiles(4,4);
 
 ## Setup
 - Install dependency [OpenSlide](https://openslide.org/docs/windows/) be sure to add the /bin path of opeslide binaries to your Environmental Variable PATH. By editing your PATH variable.
-- For Micro-Manager 2.0 install the nightly build from [here.](https://download.micro-manager.org/nightly/2.0/Windows/)
+- For Micro-Manager 2.0 install the nightly build from [here.](https://download.micro-manager.org/nightly/2.0/Windows/) Set `BIOIMAGER_MICRO_MANAGER_HOME` for a custom installation folder. See the [integration smoke test](tests/MicroManager.Smoke/README.md) for running demo-camera acquisition from .NET on Windows or macOS.
 - For detailed Setup instructions see [setup.](https://github.com/BiologyTools/BioImager/wiki/Setup)
 - For Zeiss® set the MTB® Api library path to version of MTB® you are using, found in program files.
 - For Prior® download Prior® SDK and set path to [Prior® SDK](https://www.prior.com/wp-content/themes/prior-scientific/download.php?file=13594) PriorScientificSDK.dll
 - Set Functions to controller buttons by double clicking labels. Functions include all microscope functions & ImageJ & Bio C# scripts.  
 - Optionally install [CUDA](https://developer.nvidia.com/cuda-downloads) for hardware accelerated stitching as well as tile cache in graphics card memory instead of RAM. 
 - `Star this project on Github to help spread the word about Bio!`
+
+### Build with the updated Micro-Manager bindings
+
+Place the rebuilt Micro-Manager.NET 2.0.3.4 package in a local NuGet feed directory. From the repository root, build BioImager with the matching BioLib and IKVM11 dependencies.
+
+    dotnet restore BioImager.csproj -p:UseMicroManagerIkvm11=true --source C:\path\to\local-feed --source https://api.nuget.org/v3/index.json
+    dotnet build BioImager.csproj --no-restore -p:UseMicroManagerIkvm11=true
+
+The BioImager Windows interface uses WinForms for microscope control, capture, and image review. The standalone [WinForms acquisition app](Source/WinFormsDesktop/README.md) provides Micro-Manager configuration, stage control, TIFF export, Z stacks, time lapses, and TIFF playback. A separate cross-platform interface is planned.
+
+### Build with a ZarrNET preview
+
+Camera Review offers **Save Zarr v3 copy** for legacy OME-Zarr acquisitions when the build includes ZarrNET's whole-image converter. **Save portable Zarr copy** rewrites compatible NGFF 0.5 Blosc images with standard encoding and carries over the camera metadata and mosaic field log. Both copy commands preserve associated label pyramids, their colors, and their spatial alignment. Editable annotations in an existing rois.json sidecar are copied as well. Put the ZarrNET preview package in a local feed and include that feed in your NuGet configuration. The preview shows estimated output bytes and available destination space before saving. It reports chunks copied for each resolution level. Enable **Blosc LZ4 (lossless)** to save a compressed copy. With compression enabled, the displayed size is the uncompressed reference. Pass the same version on restore and build.
+
+    dotnet restore BioImager.csproj --configfile C:\path\to\NuGet.Config -p:ZarrNETVersion=0.8.3-preview.6
+    dotnet build BioImager.csproj --no-restore -p:ZarrNETVersion=0.8.3-preview.6
 
 ## Dependencies
 - [OpenSlide](https://openslide.org/)

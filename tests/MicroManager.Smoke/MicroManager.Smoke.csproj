@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <MicroManagerPackageVersion Condition="'$(MicroManagerPackageVersion)' == ''">2.0.3.4</MicroManagerPackageVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Source/MicroManagerRuntime.cs" Link="MicroManagerRuntime.cs" />
+    <Compile Include="../../Source/WinFormsDesktop/Core/CameraSeries.cs" Link="CameraSeries.cs" />
+    <Compile Include="../../Source/MicroManagerImage.cs" Link="MicroManagerImage.cs" />
+    <Compile Include="../../Source/MicroManagerStage.cs" Link="MicroManagerStage.cs" />
+    <Compile Include="../../Source/WinFormsDesktop/Core/CaptureTiff.cs" Link="CaptureTiff.cs" />
+    <Compile Include="../../Source/WinFormsDesktop/Core/ImagePreview.cs" Link="ImagePreview.cs" />
+    <Compile Include="../../Source/WinFormsDesktop/Core/TiffReview.cs" Link="TiffReview.cs" />
+    <Compile Include="../../Source/WinFormsDesktop/Core/TimeLapseAcquisition.cs" Link="TimeLapseAcquisition.cs" />
+    <Compile Include="../../Source/WinFormsDesktop/Core/ZStackAcquisition.cs" Link="ZStackAcquisition.cs" />
+    <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
+    <PackageReference Include="Micro-Manager.NET" Version="$(MicroManagerPackageVersion)" />
+  </ItemGroup>
+</Project>

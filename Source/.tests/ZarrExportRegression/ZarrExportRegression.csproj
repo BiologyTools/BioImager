@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <BioGTKDependencyManifest Condition="Exists('$(BioGTKRuntimeDirectory)/BioGTKApp.deps.json')">$(BioGTKRuntimeDirectory)/BioGTKApp.deps.json</BioGTKDependencyManifest>
+    <BioGTKDependencyManifest Condition="'$(BioGTKDependencyManifest)' == '' and Exists('$(BioGTKRuntimeDirectory)/BioGTK.deps.json')">$(BioGTKRuntimeDirectory)/BioGTK.deps.json</BioGTKDependencyManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Compile against the deployment without resolving a separate dependency graph for the test. -->
+    <Reference Include="BioGTK" HintPath="$(BioGTKRuntimeDirectory)/BioGTK.dll" Aliases="BioGTKExport" Private="false" ExternallyResolved="true" />
+    <Reference Include="BioLib" HintPath="$(BioGTKRuntimeDirectory)/BioLib.dll" Private="false" ExternallyResolved="true" />
+    <Reference Include="AForgeBio" HintPath="$(BioGTKRuntimeDirectory)/AForgeBio.dll" Private="false" ExternallyResolved="true" />
+    <Reference Include="BitMiracle.LibTiff.NET" HintPath="$(BioGTKRuntimeDirectory)/BitMiracle.LibTiff.NET.dll" Private="false" ExternallyResolved="true" />
+    <Reference Include="BruTile" HintPath="$(BioGTKRuntimeDirectory)/BruTile.dll" Private="false" ExternallyResolved="true" />
+    <Reference Include="ZarrNET" HintPath="$(BioGTKRuntimeDirectory)/ZarrNET.dll" Private="false" ExternallyResolved="true" />
+    <Content Include="$(BioGTKRuntimeDirectory)/*.dll"
+             Exclude="$(BioGTKRuntimeDirectory)/$(AssemblyName).dll"
+             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             Condition="'$(BioGTKRuntimeDirectory)' != ''" />
+    <Content Include="$(BioGTKDependencyManifest)" Link="$(AssemblyName).deps.json"
+             CopyToOutputDirectory="PreserveNewest" Condition="'$(BioGTKDependencyManifest)' != ''" />
+    <Content Include="$(BioGTKRuntimeDirectory)/ikvm.properties" Link="ikvm.properties"
+             CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(BioGTKRuntimeDirectory)/ikvm.properties')" />
+    <Content Include="$(BioGTKRuntimeDirectory)/ikvm/**/*" Link="ikvm/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" Condition="'$(BioGTKRuntimeDirectory)' != ''" />
+    <Content Include="$(BioGTKRuntimeDirectory)/runtimes/**/*" Link="runtimes/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" Condition="'$(BioGTKRuntimeDirectory)' != ''" />
+  </ItemGroup>
+  <Target Name="CheckBioGTKRuntimeDirectory" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(BioGTKRuntimeDirectory)' == '' or !Exists('$(BioGTKRuntimeDirectory)/BioGTK.dll')"
+           Text="Set BioGTKRuntimeDirectory to the full path of a BioGTK deployment." />
+  </Target>
+</Project>

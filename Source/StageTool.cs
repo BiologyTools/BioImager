@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Configuration;
 using System.Data;
 using System.Drawing;
 using System.Linq;
@@ -17,35 +18,162 @@ namespace BioImager
     public partial class StageTool : Form
     {
         public MicroscopeSetup objectiveSetup = null;
+        private readonly ToolStripMenuItem tiffCapture = new("Save as OME-TIFF");
+        private readonly ToolStripMenuItem zarrCapture = new("Save as OME-Zarr");
+        private readonly ToolStripMenuItem pyramidCapture = new("Pyramidal OME-TIFF");
+        private readonly ToolStripMenuItem separateTiles = new("Save TIFF tiles separately") { CheckOnClick = true };
+        private readonly ToolStripMenuItem reviewLastCapture = new("Review last capture…") { Enabled = false };
+        private readonly ToolStripMenuItem reviewSavedTiffStack = new("Review camera OME-TIFF…");
+        private readonly ToolStripMenuItem reviewSavedZarr = new("Review camera OME-Zarr…");
+        private readonly ToolStripMenuItem stopAndSaveCapture = new("Stop and save time-lapse")
+        {
+            Enabled = false,
+            ToolTipText = "Finish any time point in progress and save the time-lapse."
+        };
+        private readonly ToolStripMenuItem cancelCapture = new("Cancel acquisition")
+        {
+            Enabled = false,
+            ToolTipText = "Discard this acquisition."
+        };
+        private CancellationTokenSource? captureCancellation;
+        private CancellationTokenSource? captureStop;
+        private const long AutoOpenTiffStackBytes = 256L * 1024 * 1024;
+        private bool updatingSlices;
+        private bool choosingCaptureRecovery;
+
         public StageTool()
         {
             InitializeComponent();
             Microscope.Initialize();
+            RefreshLastCaptureDisplay();
             //panel.Controls.Add(App.stageView);
             this.Show();
             objectiveSetup = App.setup;
             objBox.Items.AddRange(Microscope.Objectives.List.ToArray());
-            folderBox.Text = Properties.Settings.Default.ImagingPath;
+            folderBox.Text = ImagingFolder;
+            Properties.Settings.Default.PropertyChanged += ImagingFolderChanged;
+            Disposed += (_, _) => Properties.Settings.Default.PropertyChanged -= ImagingFolderChanged;
+            nameBox.Text = Properties.Settings.Default.ImageName;
+            var acquisitionMenu = new ToolStripMenuItem("Acquisition");
+            var exposure = new ToolStripMenuItem("Camera Exposure…");
+            var timeLapse = new ToolStripMenuItem("Take Time-Lapse…");
+            var recoverCapture = new ToolStripMenuItem("Recover interrupted acquisition…");
+            var zStack = new ToolStripMenuItem("Take Z-Stack…");
+            var revealLastCapture = new ToolStripMenuItem("Show last capture in File Explorer") { Enabled = false };
+            acquisitionMenu.DropDownItems.AddRange([exposure, timeLapse, zStack, new ToolStripSeparator(),
+                tiffCapture, zarrCapture, pyramidCapture, separateTiles,
+                new ToolStripSeparator(), recoverCapture, reviewLastCapture, revealLastCapture, reviewSavedTiffStack, reviewSavedZarr,
+                new ToolStripSeparator(), stopAndSaveCapture, cancelCapture]);
+            acquisitionMenu.DropDownOpening += (_, _) =>
+            {
+                bool directCameraReady = panel2.Enabled && Microscope.HasDirectCamera && !Microscope.IsCameraAcquiring;
+                tiffCapture.Enabled = zarrCapture.Enabled = pyramidCapture.Enabled = directCameraReady;
+                exposure.Enabled = timeLapse.Enabled = zStack.Enabled = directCameraReady;
+                separateTiles.Enabled = panel2.Enabled && !zarrCapture.Checked;
+                reviewLastCapture.Enabled = revealLastCapture.Enabled = panel2.Enabled
+                    && GetReviewableSavedCapture() != null;
+                reviewSavedTiffStack.Enabled = reviewSavedZarr.Enabled = panel2.Enabled;
+                recoverCapture.Enabled = panel2.Enabled && !Microscope.IsCameraAcquiring && !choosingCaptureRecovery;
+            };
+            exposure.Click += (_, _) => EditExposure();
+            timeLapse.Click += async (_, _) => await TakeTimeLapseAsync();
+            recoverCapture.Click += async (_, _) =>
+            {
+                if (choosingCaptureRecovery)
+                    return;
+                choosingCaptureRecovery = true;
+                try { await RecoverCaptureAsync(); }
+                finally { choosingCaptureRecovery = false; }
+            };
+            zStack.Click += async (_, _) => await TakeZStackAsync();
+            reviewLastCapture.Click += async (_, _) =>
+            {
+                if (GetReviewableSavedCapture() is { } path)
+                    await CameraSeriesPreviewForm.ShowAsync(this, path);
+            };
+            revealLastCapture.Click += async (_, _) => await ShowLastCaptureInExplorerAsync();
+            reviewSavedTiffStack.Click += async (_, _) =>
+            {
+                using var open = new OpenFileDialog
+                {
+                    Title = "Review camera OME-TIFF",
+                    Filter = "OME-TIFF images (*.ome.tif;*.ome.tiff)|*.ome.tif;*.ome.tiff",
+                    InitialDirectory = Directory.Exists(ImagingFolder) ? ImagingFolder : ""
+                };
+                if (open.ShowDialog(this) == DialogResult.OK)
+                    await CameraSeriesPreviewForm.ShowAsync(this, open.FileName);
+            };
+            reviewSavedZarr.Click += async (_, _) =>
+            {
+                using var open = new FolderBrowserDialog
+                {
+                    Description = "Select the saved OME-Zarr folder",
+                    UseDescriptionForTitle = true,
+                    InitialDirectory = Directory.Exists(ImagingFolder) ? ImagingFolder : "",
+                    ShowNewFolderButton = false
+                };
+                if (open.ShowDialog(this) == DialogResult.OK)
+                    await CameraSeriesPreviewForm.ShowAsync(this, open.SelectedPath);
+            };
+            var (omeZarr, pyramidal) = GetShortcutFormat();
+            SetCaptureFormat(omeZarr, pyramidal);
+            tiffCapture.Click += (_, _) => SetCaptureFormat(false, pyramidCapture.Checked);
+            zarrCapture.Click += (_, _) => SetCaptureFormat(true, pyramidCapture.Checked);
+            pyramidCapture.Click += (_, _) => SetCaptureFormat(zarrCapture.Checked, !pyramidCapture.Checked);
+            cancelCapture.Click += (_, _) =>
+            {
+                cancelCapture.Enabled = false;
+                stopAndSaveCapture.Enabled = false;
+                captureCancellation?.Cancel();
+            };
+            stopAndSaveCapture.Click += (_, _) =>
+            {
+                stopAndSaveCapture.Enabled = false;
+                Text = "Stage Tool (Stopping and saving)";
+                captureStop?.Cancel();
+            };
+            menuStrip.Items.Add(acquisitionMenu);
             dockBox.Checked = Properties.Settings.Default.DockMicro;
             moveXBox.Value = (decimal)Microscope.GetObjectiveViewRectangle().W;
             moveYBox.Value = (decimal)Microscope.GetObjectiveViewRectangle().H;
             Microscope.viewSize = new PointD((double)moveXBox.Value, (double)moveYBox.Value);
+            UpdateSlices();
 
             timer.Start();
         }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public string ImagingFolder
         {
-            get
-            {
-                return folderBox.Text;
-            }
-            set
-            {
-                Properties.Settings.Default.ImagingPath = folderBox.Text;
-                Properties.Settings.Default.Save();
-            }
+            get => Properties.Settings.Default.ImagingPath;
+            set => Microscope.RememberImagingFolder(value);
         }
+
+        private void ImagingFolderChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(Properties.Settings.ImagingPath))
+                UpdateIfOpen(() => folderBox.Text = ImagingFolder);
+        }
+
+        private void UpdateIfOpen(MethodInvoker update)
+        {
+            if (!IsHandleCreated || IsDisposed || Disposing)
+                return;
+
+            if (InvokeRequired)
+            {
+                try
+                {
+                    BeginInvoke((MethodInvoker)(() => UpdateIfOpen(update)));
+                }
+                catch (InvalidOperationException) when (!IsHandleCreated || IsDisposed || Disposing)
+                {
+                    // The preferences outlive the window's handle.
+                }
+            }
+            else
+                update();
+        }
+
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public string ImageName
         {
@@ -134,19 +262,534 @@ namespace BioImager
             TopMost = topMostBox.Checked;
         }
 
-        private void takeImageBut_Click(object sender, EventArgs e)
+        private async void takeImageBut_Click(object sender, EventArgs e)
         {
-            Microscope.TakeImage();
+            await RunAcquisitionAsync(async cancellationToken =>
+            {
+                if (zarrCapture.Checked)
+                {
+                    string? path = await Microscope.TakeImageZarrAsync(ImagingFolder, pyramidCapture.Checked, cancellationToken);
+                    await OpenCapturedImageAsync(path, 0, true);
+                }
+                else
+                {
+                    var image = Microscope.TakeImage(true, true, ImagingFolder, pyramidCapture.Checked);
+                    if (image != null)
+                        RecordSavedCapture(image.SourceFile);
+                }
+            });
         }
 
-        private void stackBut_Click(object sender, EventArgs e)
+        private async void stackBut_Click(object sender, EventArgs e) => await TakeZStackAsync();
+
+        internal static void TakeImageShortcut(Form? owner)
         {
-            Microscope.UpperLimit = (double)upperLimBox.Value;
-            Microscope.LowerLimit = (double)lowerLimBox.Value;
-            Microscope.fInterVal = (double)fIntervalBox.Value;
-            Microscope.SetFolder(folderBox.Text);
-            BioImage bm = Microscope.TakeImageStack();
-            App.viewer.AddImage(bm);
+            var (omeZarr, pyramidal) = GetShortcutFormat();
+            if (omeZarr && Microscope.HasDirectCamera)
+            {
+                if (Microscope.TakeImageZarrSynchronously(pyramidal: pyramidal) is { } path)
+                {
+                    RecordSavedCapture(path);
+                    PresentSavedShortcut(owner, path);
+                }
+            }
+            else if (Microscope.TakeImage(true, true, null, pyramidal) is { } image)
+            {
+                RecordSavedCapture(image.SourceFile);
+            }
+        }
+
+        internal static void TakeZStackShortcut(Form? owner)
+        {
+            var (omeZarr, pyramidal) = GetShortcutFormat();
+            try
+            {
+                var saved = Microscope.SaveImageStackSynchronously(Microscope.UpperLimit, Microscope.LowerLimit,
+                    Microscope.fInterVal, pyramidal: pyramidal, omeZarr: omeZarr);
+                if (saved is { } stack)
+                {
+                    RecordSavedCapture(stack.Path);
+                    PresentSavedShortcut(owner, stack.Path, stack.UncompressedBytes);
+                }
+            }
+            catch (CameraStackInterruptedException ex) when (owner != null)
+            {
+                RecordSavedCapture(ex.FilePath, DescribeSavedExtent(ex.CapturedSlices, ex.PlannedSlices, "slices"));
+                PresentSavedShortcut(owner, ex.FilePath, ex.UncompressedBytes, ex);
+            }
+        }
+
+        private static (bool OmeZarr, bool Pyramidal) GetShortcutFormat()
+        {
+            var settings = Properties.Settings.Default;
+            return (settings.CaptureAsOmeZarr, settings.CapturePyramidal);
+        }
+
+        private void SetCaptureFormat(bool omeZarr, bool pyramidal)
+        {
+            tiffCapture.Checked = !omeZarr;
+            zarrCapture.Checked = omeZarr;
+            pyramidCapture.Checked = pyramidal;
+            pyramidCapture.Text = omeZarr ? "Pyramidal OME-Zarr" : "Pyramidal OME-TIFF";
+
+            var settings = Properties.Settings.Default;
+            if (settings.CaptureAsOmeZarr == omeZarr && settings.CapturePyramidal == pyramidal)
+                return;
+            settings.CaptureAsOmeZarr = omeZarr;
+            settings.CapturePyramidal = pyramidal;
+            settings.Save();
+        }
+
+        private static void PresentSavedShortcut(Form? owner, string path, long? uncompressedBytes = null,
+            CameraStackInterruptedException? interruption = null)
+        {
+            if (owner is { IsHandleCreated: true, IsDisposed: false, Disposing: false } && owner.InvokeRequired)
+            {
+                owner.BeginInvoke((MethodInvoker)(() => PresentSavedShortcut(owner, path, uncompressedBytes, interruption)));
+                return;
+            }
+
+            if (interruption != null && owner is { IsDisposed: false, Disposing: false })
+                MessageBox.Show(owner, $"{interruption.Message}{Environment.NewLine}{Environment.NewLine}{path}",
+                    "Z-stack interrupted", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+            bool omeZarr = path.EndsWith(".ome.zarr", StringComparison.OrdinalIgnoreCase);
+            if (!omeZarr && uncompressedBytes is <= AutoOpenTiffStackBytes)
+                Microscope.OpenSavedTiffStack(path);
+            else if (owner is { IsHandleCreated: true, IsDisposed: false, Disposing: false })
+                _ = CameraSeriesPreviewForm.ShowAsync(owner, path);
+        }
+
+        private async Task TakeZStackAsync()
+        {
+            if (!Microscope.HasDirectCamera)
+            {
+                MessageBox.Show(this, "Capturing a stack requires Python Microscope, Micro-Manager or a simulated camera.",
+                    "Z-stack Acquisition", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            double upper = (double)upperLimBox.Value;
+            double lower = (double)lowerLimBox.Value;
+            double interval = (double)fIntervalBox.Value;
+            int planeCount;
+            try
+            {
+                planeCount = Microscope.GetStackPlaneCount(upper, lower, interval);
+            }
+            catch (Exception ex) when (ex is ArgumentException or OverflowException)
+            {
+                MessageBox.Show(this, ex.Message, "Z-stack Acquisition", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            using var dialog = new CameraZStackDialog(ImagingFolder, nameBox.Text, zarrCapture.Checked, pyramidCapture.Checked,
+                planeCount, (upper, lower, interval));
+            if (!dialog.Confirm(this))
+                return;
+
+            Microscope.UpperLimit = upper;
+            Microscope.LowerLimit = lower;
+            Microscope.fInterVal = interval;
+            bool zarr = dialog.SaveAsZarr;
+            bool pyramidal = dialog.SavePyramid;
+            string destination = dialog.Destination;
+            string filenamePrefix = dialog.FilenamePrefix;
+            double? exposureMilliseconds = dialog.RequestedExposureMilliseconds;
+            bool openAfterSaving = dialog.OpenAfterSaving;
+            using var finish = new CancellationTokenSource();
+            await RunAcquisitionAsync(async cancellationToken =>
+            {
+                var progress = CaptureProgress(planeCount, "slices", cancellationToken);
+                var finalization = CaptureFinalizationProgress(cancellationToken);
+                (string Path, long UncompressedBytes, int CapturedSlices)? saved;
+                try
+                {
+                    saved = await Microscope.TakeImageStackAsync(upper, lower, interval, finish.Token,
+                        zarr, destination, pyramidal, progress, cancellationToken, finalization, exposureMilliseconds, filenamePrefix,
+                        exposureFeedback.Report);
+                }
+                catch (CameraStackInterruptedException ex)
+                {
+                    saved = (ex.FilePath, ex.UncompressedBytes, ex.CapturedSlices);
+                    RecordSavedCapture(ex.FilePath, DescribeSavedExtent(ex.CapturedSlices, planeCount, "slices"));
+                    stopAndSaveCapture.Enabled = false;
+                    cancelCapture.Enabled = false;
+                    MessageBox.Show(this, $"{ex.Message}{Environment.NewLine}{Environment.NewLine}{ex.FilePath}",
+                        "Z-stack interrupted", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                stopAndSaveCapture.Enabled = false;
+                if (saved is not { } stack)
+                    return;
+                await PresentCapturedSeriesAsync(stack.Path, stack.UncompressedBytes, stack.CapturedSlices - 1, zarr, openAfterSaving,
+                    DescribeSavedExtent(stack.CapturedSlices, planeCount, "slices"));
+            }, cancellable: true, finish: finish, stopLabel: "Stop and save Z-stack",
+                stopTip: "Finish any exposure in progress and save the captured slices.", saveAsZarr: zarr);
+        }
+
+        private void EditExposure()
+        {
+            try
+            {
+                double current = Microscope.GetCameraExposureMilliseconds();
+                if (!double.IsFinite(current) || current < 0 || current >= (double)decimal.MaxValue)
+                    throw new IOException("The camera did not report a valid exposure.");
+                using var dialog = new CameraSettingsDialog("Camera Exposure", "Apply");
+                var milliseconds = dialog.AddNumber("Exposure (ms)", (decimal)current, 0.000001m, decimal.MaxValue,
+                    decimals: 6, step: 0.1m);
+                if (!dialog.Confirm(this))
+                    return;
+                double requested = (double)milliseconds.Value;
+                double applied = Microscope.SetCameraExposureMilliseconds(requested);
+                if (CameraExposureFeedback.DescribeAdjustment(requested, applied) is { } adjustment)
+                    MessageBox.Show(this, adjustment, "Camera Exposure",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Camera Exposure", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async Task TakeTimeLapseAsync()
+        {
+            var bounds = (UpperLimit: (double)upperLimBox.Value, LowerLimit: (double)lowerLimBox.Value,
+                Step: (double)fIntervalBox.Value);
+            using var dialog = new CameraTimeLapseDialog(ImagingFolder, nameBox.Text, zarrCapture.Checked, pyramidCapture.Checked, bounds);
+            if (!dialog.Confirm(this))
+                return;
+
+            int count = dialog.Timepoints;
+            var captureInterval = dialog.Interval;
+            string destination = dialog.Destination;
+            string filenamePrefix = dialog.FilenamePrefix;
+            bool zarr = dialog.SaveAsZarr;
+            bool pyramidal = dialog.SavePyramid;
+            bool captureStack = dialog.UseZStack;
+            double? exposureMilliseconds = dialog.RequestedExposureMilliseconds;
+            bool openAfterSaving = dialog.OpenAfterSaving;
+            using var finish = new CancellationTokenSource();
+            await RunAcquisitionAsync(async cancellationToken =>
+            {
+                int planes = captureStack ? Microscope.GetStackPlaneCount(bounds.UpperLimit, bounds.LowerLimit, bounds.Step) : 1;
+                var progress = CaptureProgress(checked(count * planes), "frames", cancellationToken);
+                var finalization = CaptureFinalizationProgress(cancellationToken);
+                var countdown = new Progress<(int Timepoint, TimeSpan Remaining)>(status =>
+                {
+                    if (captureCancellation?.Token != cancellationToken || cancellationToken.IsCancellationRequested
+                        || finish.IsCancellationRequested || !stopAndSaveCapture.Enabled)
+                        return;
+                    if (status.Remaining == TimeSpan.Zero)
+                    {
+                        Text = $"Stage Tool (Capturing time point {status.Timepoint:N0})";
+                        return;
+                    }
+                    long seconds = (status.Remaining.Ticks - 1) / TimeSpan.TicksPerSecond + 1;
+                    Text = $"Stage Tool (T{status.Timepoint:N0} in {seconds / 3600:D2}:{seconds / 60 % 60:D2}:{seconds % 60:D2})";
+                });
+                (string Path, long UncompressedBytes, int CapturedTimePoints)? saved;
+                try
+                {
+                    saved = await Microscope.TakeTimeLapseAsync(count, captureInterval, finish.Token,
+                        zarr, destination, pyramidal, captureStack ? bounds : null,
+                        progress, cancellationToken, finalization, countdown, exposureMilliseconds, filenamePrefix, exposureFeedback.Report);
+                }
+                catch (CameraTimeLapseInterruptedException ex)
+                {
+                    stopAndSaveCapture.Enabled = false;
+                    cancelCapture.Enabled = false;
+                    string details = ex.Message;
+                    saved = null;
+                    if (ex.SavedTimeLapsePath is string path)
+                    {
+                        RecordSavedCapture(path, DescribeSavedExtent(ex.CompletedTimePoints, count, "time points"));
+                        saved = (path, ex.UncompressedBytes, ex.CompletedTimePoints);
+                        details += $"{Environment.NewLine}{Environment.NewLine}{path}";
+                    }
+                    if (ex.PendingStackStagingPath is string stage)
+                        details += $"{Environment.NewLine}{Environment.NewLine}{stage}{Environment.NewLine}"
+                            + "Open Acquisition → Recover interrupted acquisition to save the completed slices as a separate stack.";
+                    MessageBox.Show(this, details, "Time-lapse interrupted", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                if (saved is not { } acquisition)
+                    return;
+                await PresentCapturedSeriesAsync(acquisition.Path, acquisition.UncompressedBytes, planes - 1, zarr, openAfterSaving,
+                    DescribeSavedExtent(acquisition.CapturedTimePoints, count, "time points"));
+            }, cancellable: true, finish: finish, saveAsZarr: zarr);
+        }
+
+        private static string? DescribeSavedExtent(int saved, int planned, string unit) =>
+            saved < planned ? $"Saved {saved:N0} of {planned:N0} {unit}" : null;
+
+        private async Task PresentCapturedSeriesAsync(string path, long uncompressedBytes, int z, bool zarr, bool openAfterSaving,
+            string? extent)
+        {
+            stopAndSaveCapture.Enabled = false;
+            cancelCapture.Enabled = false;
+            RecordSavedCapture(path, extent);
+            if (!openAfterSaving)
+                return;
+
+            if (zarr)
+                await OpenCapturedImageAsync(path, z, true);
+            else if (uncompressedBytes <= AutoOpenTiffStackBytes)
+                await OpenCapturedImageAsync(path, 0, false, tileTiff: false);
+            else
+                await CameraSeriesPreviewForm.ShowAsync(this, path);
+        }
+
+        private async Task RecoverCaptureAsync()
+        {
+            using var picker = new CameraCaptureRecoveryDialog(ImagingFolder);
+            if (picker.ShowDialog(this) != DialogResult.OK || picker.SelectedCapture is not { } candidate)
+                return;
+
+            CameraSeriesRecovery recovery;
+            try
+            {
+                recovery = candidate.SourceTimepoint is int timepoint
+                    ? await CameraSeriesRecovery.OpenPendingStackAsync(candidate.StagingPath, timepoint, CancellationToken.None)
+                    : await CameraSeriesRecovery.OpenAsync(candidate.StagingPath, CancellationToken.None);
+            }
+            catch (Exception ex) when (CameraPixelChecksum.IsReadError(ex) || ex is ArgumentException or System.Text.Json.JsonException)
+            {
+                if (!IsDisposed && !Disposing)
+                    MessageBox.Show(this, ex.Message, "Recover acquisition", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (IsDisposed || Disposing || !panel2.Enabled || Microscope.IsCameraAcquiring)
+                return;
+
+            string unit = recovery.IsStack ? "slices" : "time points";
+            string extent = $"{candidate.Completed:N0} of {candidate.Planned:N0} {unit}";
+            if (candidate.SourceTimepoint is int sourceTime)
+                extent += $" from time point {sourceTime:N0}";
+            string destination = Path.Combine(Path.GetDirectoryName(recovery.StagingPath)!, recovery.RecoveredFileName);
+            while (!IsDisposed && !Disposing)
+            {
+                using var save = new CameraRecoveryDestinationDialog(recovery.StagingPath, destination, extent,
+                    recovery.EstimateStorageAsync);
+                if (!save.Confirm(this) || IsDisposed || Disposing)
+                    return;
+                destination = save.Destination;
+                bool chooseAnother = false;
+                await RunAcquisitionAsync(async cancellationToken =>
+                {
+                    var progress = new CameraWriteProgress.Reporter<(string Message, long Completed, long? Total)>(update =>
+                        UpdateIfOpen(() => Text = $"Stage Tool ({update.Message})"));
+                    try
+                    {
+                        await Task.Run(() => recovery.SaveAsync(destination, progress, cancellationToken), cancellationToken);
+                    }
+                    catch (CameraSeriesRecovery.InsufficientSpaceException ex)
+                    {
+                        if (IsDisposed || Disposing)
+                            return;
+                        cancelCapture.Enabled = false;
+                        MessageBox.Show(this, ex.Message, "Recover acquisition", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        chooseAnother = true;
+                        return;
+                    }
+                    RecordSavedCapture(destination, recovery.Describe());
+                    cancelCapture.Enabled = false;
+                    await CameraSeriesPreviewForm.ShowAsync(this, destination);
+                }, cancellable: true, saveAsZarr: save.SaveAsZarr, recovering: true);
+                if (!chooseAnother)
+                    return;
+            }
+        }
+
+        private async Task ShowLastCaptureInExplorerAsync()
+        {
+            if (GetReviewableSavedCapture() is not { } path)
+                return;
+
+            try
+            {
+                await Task.Run(() => Win32.SelectInExplorer(path));
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                    MessageBox.Show(this, $"{path}{Environment.NewLine}{Environment.NewLine}{ex.Message}",
+                        "Show in File Explorer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private static string? GetReviewableSavedCapture()
+        {
+            string path = Properties.Settings.Default.LastCameraCapturePath;
+            return !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path) && (File.Exists(path) || Directory.Exists(path))
+                ? path : null;
+        }
+
+        private static void RecordSavedCapture(string path, string? extent = null)
+        {
+            if (!File.Exists(path) && !Directory.Exists(path))
+                return;
+
+            string savedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            var settings = Properties.Settings.Default;
+            lock (settings)
+            {
+                bool sameCapture = string.Equals(settings.LastCameraCapturePath, savedPath, StringComparison.Ordinal);
+                if (sameCapture && (extent == null || extent == settings.LastCameraCaptureExtent))
+                    return;
+
+                settings.LastCameraCapturePath = savedPath;
+                settings.LastCameraCaptureExtent = extent ?? string.Empty;
+                try
+                {
+                    settings.Save();
+                }
+                catch (Exception ex) when (ex is ConfigurationErrorsException or IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.WriteLine($"Could not remember the last camera capture: {ex.Message}");
+                }
+            }
+            if (App.stage is { } stage)
+                stage.UpdateIfOpen(stage.RefreshLastCaptureDisplay);
+        }
+
+        private void RefreshLastCaptureDisplay()
+        {
+            var settings = Properties.Settings.Default;
+            (string path, string extent) saved;
+            lock (settings)
+                saved = (settings.LastCameraCapturePath, settings.LastCameraCaptureExtent);
+            if (string.IsNullOrWhiteSpace(saved.path))
+                return;
+
+            string name = Path.GetFileName(saved.path);
+            string? folder = Path.GetDirectoryName(saved.path);
+            savedCaptureName.Text = $"Saved {name}";
+            savedCaptureFolder.Text = folder;
+            savedCaptureFolder.Visible = true;
+            savedCaptureExtent.Text = saved.extent;
+            savedCaptureExtent.Visible = !string.IsNullOrEmpty(saved.extent);
+            savedCaptureToolTip.SetToolTip(savedCaptureName, name);
+            savedCaptureToolTip.SetToolTip(savedCaptureFolder, folder);
+        }
+
+        private IProgress<int> CaptureProgress(int total, string units, CancellationToken cancellationToken)
+        {
+            return new Progress<int>(written =>
+            {
+                if (captureCancellation?.Token != cancellationToken || cancellationToken.IsCancellationRequested)
+                    return;
+                if (written == total)
+                    stopAndSaveCapture.Enabled = false;
+                if (captureStop?.IsCancellationRequested == true)
+                    return;
+                Text = $"Stage Tool ({written:N0}/{total:N0} {units} captured)";
+            });
+        }
+
+        private IProgress<(string Message, long Completed, long? Total)> CaptureFinalizationProgress(
+            CancellationToken cancellationToken) =>
+            new Progress<(string Message, long Completed, long? Total)>(status =>
+            {
+                if (captureCancellation?.Token != cancellationToken || cancellationToken.IsCancellationRequested || !cancelCapture.Enabled)
+                    return;
+                stopAndSaveCapture.Enabled = false;
+                string message = status.Total is long total && total > 0
+                    ? $"Pyramid checksums {Math.Floor(status.Completed * 100.0 / total):0}%"
+                    : status.Message;
+                Text = $"Stage Tool ({message})";
+            });
+
+        private async Task RunAcquisitionAsync(Func<CancellationToken, Task> acquire, bool cancellable = false,
+            CancellationTokenSource? finish = null, string stopLabel = "Stop and save time-lapse",
+            string stopTip = "Finish any time point in progress and save the time-lapse.", bool? saveAsZarr = null, bool recovering = false)
+        {
+            bool zarr = saveAsZarr ?? zarrCapture.Checked;
+            using var cancellation = zarr || cancellable ? new CancellationTokenSource() : null;
+            string title = Text;
+            exposureFeedback.Clear();
+            captureCancellation = cancellation;
+            captureStop = finish;
+            if (recovering)
+            {
+                cancelCapture.Text = "Cancel recovery";
+                cancelCapture.ToolTipText = "Cancel writing the recovered copy.";
+            }
+            cancelCapture.Enabled = cancellation != null;
+            stopAndSaveCapture.Text = stopLabel;
+            stopAndSaveCapture.ToolTipText = stopTip;
+            stopAndSaveCapture.Enabled = finish != null;
+            panel2.Enabled = false;
+            UseWaitCursor = true;
+            try
+            {
+                if (cancellation != null)
+                {
+                    Text = zarr ? "Stage Tool (Saving OME-Zarr)" : "Stage Tool (Saving OME-TIFF)";
+                    await Task.Yield();
+                }
+                await acquire(cancellation?.Token ?? CancellationToken.None);
+            }
+            catch (OperationCanceledException) when (cancellation?.IsCancellationRequested == true)
+            {
+            }
+            catch (Exception ex) when (ex is CameraTimeLapseSaveException or CameraStackSaveException)
+            {
+                cancelCapture.Enabled = false;
+                stopAndSaveCapture.Enabled = false;
+                string path = ex is CameraStackSaveException stack ? stack.StagingPath : ((CameraTimeLapseSaveException)ex).StagingPath;
+                MessageBox.Show(this, $"{ex.Message}{Environment.NewLine}{Environment.NewLine}{path}{Environment.NewLine}{Environment.NewLine}"
+                    + "Open Acquisition → Recover interrupted acquisition… to save the completed capture.",
+                    "Camera acquisition save failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch (CameraSlideScanInterruptedException ex)
+            {
+                RecordSavedCapture(ex.FilePath, DescribeSavedExtent(ex.CapturedTiles, ex.PlannedTiles, "fields"));
+                cancelCapture.Enabled = false;
+                stopAndSaveCapture.Enabled = false;
+                MessageBox.Show(this, $"{ex.Message}{Environment.NewLine}{Environment.NewLine}{ex.FilePath}",
+                    "Slide scan interrupted", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                await CameraSeriesPreviewForm.ShowAsync(this, ex.FilePath);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, recovering ? "Recover acquisition" : "Camera Acquisition", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                captureCancellation = null;
+                captureStop = null;
+                cancelCapture.Enabled = false;
+                if (recovering)
+                {
+                    cancelCapture.Text = "Cancel acquisition";
+                    cancelCapture.ToolTipText = "Discard this acquisition.";
+                }
+                stopAndSaveCapture.Enabled = false;
+                Text = title;
+                UseWaitCursor = false;
+                panel2.Enabled = true;
+            }
+        }
+
+        private async Task OpenCapturedImageAsync(string? path, int z, bool zarr, bool tileTiff = true)
+        {
+            cancelCapture.Enabled = false;
+            if (path == null)
+                return;
+            RecordSavedCapture(path);
+            try
+            {
+                var image = zarr
+                    ? await BioImage.OpenURL(path, new ZCT(z, 0, 0), 0, 0, 256, 256)
+                    : await BioImage.OpenFile(path, 0, false, true, tileTiff, 0, 0, 256, 256);
+                if (image == null)
+                    throw new IOException("The reader did not return an image.");
+                App.tabsView?.AddTab(image);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"Saved to {path}{Environment.NewLine}{Environment.NewLine}{ex.Message}",
+                    "Acquisition Preview", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
         /// If the dockBox checkbox is checked, then we set the window location based on the imaging app
         /// location
@@ -228,8 +871,21 @@ namespace BioImager
         /// upperLimBox.Value, lowerLimBox.Value, and fIntervalBox.Value
         private void UpdateSlices()
         {
-            double d = (double)upperLimBox.Value - (double)lowerLimBox.Value;
-            sliceBox.Value = (decimal)(d / (double)fIntervalBox.Value);
+            if (updatingSlices)
+                return;
+            updatingSlices = true;
+            try
+            {
+                if (upperLimBox.Value < lowerLimBox.Value || fIntervalBox.Value <= 0)
+                    return;
+                int slices = Microscope.GetStackPlaneCount((double)upperLimBox.Value,
+                    (double)lowerLimBox.Value, (double)fIntervalBox.Value);
+                sliceBox.Value = Math.Clamp(slices, sliceBox.Minimum, sliceBox.Maximum);
+            }
+            finally
+            {
+                updatingSlices = false;
+            }
         }
         /// When the user changes the number of slices, the function changes the interval between slices
         /// 
@@ -237,10 +893,14 @@ namespace BioImager
         /// @param EventArgs System.EventArgs
         private void sliceBox_ValueChanged(object sender, EventArgs e)
         {
-            double d = (double)upperLimBox.Value - (double)lowerLimBox.Value;
-            double interval = d / (double)sliceBox.Value;
-            double dd = interval / (double)fIntervalBox.Value;
-            fIntervalBox.Value = (decimal)interval;
+            decimal span = upperLimBox.Value - lowerLimBox.Value;
+            if (updatingSlices || span <= 0)
+                return;
+            decimal interval = sliceBox.Value == 1
+                ? span + 1
+                : span / (sliceBox.Value - 1);
+            fIntervalBox.Value = Math.Clamp(interval, fIntervalBox.Minimum, fIntervalBox.Maximum);
+            UpdateSlices();
         }
 
         /// When the value of the upper limit box is changed, the upper limit of the microscope is set
@@ -251,6 +911,7 @@ namespace BioImager
         private void upperLimBox_ValueChanged(object sender, EventArgs e)
         {
             Microscope.UpperLimit = (double)upperLimBox.Value;
+            UpdateSlices();
         }
 
         /// When the value of the lower limit box is changed, the lower limit of the microscope is set
@@ -261,6 +922,7 @@ namespace BioImager
         private void lowerLimBox_ValueChanged(object sender, EventArgs e)
         {
             Microscope.LowerLimit = (double)lowerLimBox.Value;
+            UpdateSlices();
         }
 
         /// When the text in the textbox changes, the text is saved to the settings file
@@ -281,12 +943,49 @@ namespace BioImager
         /// @param EventArgs The EventArgs class is the base class for classes containing event data.
         /// 
         /// @return The dialog result.
-        private void tilesBut_Click(object sender, EventArgs e)
+        private async void tilesBut_Click(object sender, EventArgs e)
         {
-            ImageTiles im = new ImageTiles();
-            if (im.ShowDialog() != DialogResult.OK)
+            using var dialog = new ImageTiles();
+            if (dialog.ShowDialog(this) != DialogResult.OK)
                 return;
-            Microscope.TakeTiles(im.SizeX, im.SizeY);
+            int columns = dialog.SizeX;
+            int rows = dialog.SizeY;
+            bool zarr = zarrCapture.Checked;
+            bool mosaic = zarr || (Microscope.HasDirectCamera && !separateTiles.Checked);
+            using var finish = mosaic ? new CancellationTokenSource() : null;
+            await RunAcquisitionAsync(async cancellationToken =>
+            {
+                if (mosaic)
+                {
+                    var progress = CaptureProgress(checked(columns * rows), "fields", cancellationToken);
+                    var finalization = zarr ? null : new Progress<CameraTiffMosaicProgress>(status =>
+                    {
+                        if (captureCancellation?.Token == cancellationToken && !cancellationToken.IsCancellationRequested)
+                            Text = $"Stage Tool ({status.StatusText})";
+                    });
+                    var result = await Microscope.TakeTileMosaicAsync(columns, rows, ImagingFolder, zarr,
+                        pyramidCapture.Checked, progress, cancellationToken, finalization, finish!.Token);
+                    if (result is { } saved)
+                    {
+                        cancelCapture.Enabled = false;
+                        stopAndSaveCapture.Enabled = false;
+                        if (DescribeSavedExtent(saved.CapturedTiles, saved.PlannedTiles, "fields") is { } extent)
+                        {
+                            RecordSavedCapture(saved.Path, extent);
+                            await CameraSeriesPreviewForm.ShowAsync(this, saved.Path);
+                        }
+                        else
+                            await OpenCapturedImageAsync(saved.Path, 0, zarr);
+                    }
+                }
+                else
+                {
+                    var tile = Microscope.TakeTiles(columns, rows).LastOrDefault();
+                    if (tile != null)
+                        RecordSavedCapture(tile.SourceFile);
+                }
+            }, cancellable: mosaic, finish: finish, stopLabel: "Stop and save tile scan",
+                stopTip: "Finish the field in progress and save the captured fields.");
         }
 
         /// The user clicks a button, a dialog box opens, the user selects a folder, the folder path is
@@ -297,19 +996,8 @@ namespace BioImager
         /// @param EventArgs System.EventArgs
         private void setFolderBut_Click(object sender, EventArgs e)
         {
-            FolderBrowserDialog fs = new FolderBrowserDialog();
-            fs.Description = "Select Imaging Folder";
-            if (fs.ShowDialog() != DialogResult.OK)
-            {
-                fs.Dispose();
-            }
-            else
-            {
-                fs.Dispose();
-                folderBox.Text = fs.SelectedPath;
-                Microscope.SetFolder(fs.SelectedPath);
-                Properties.Settings.Default.ImagingPath = fs.SelectedPath;
-            }
+            if (Microscope.ChooseImagingFolder(this) is { } folder)
+                Microscope.SetFolder(folder);
         }
 
         /// When the value of the moveXBox changes, the viewSize of the microscope is changed to the

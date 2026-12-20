@@ -284,6 +284,7 @@ namespace BioImager
             tabControl.TabPages.Add(t);
             filters = new Filter();
             App.tabsView = this;
+            InitializeHistoryUi();
             Plugins.Initialize();
             string a = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
             foreach (char c in a)
@@ -516,16 +517,26 @@ namespace BioImager
         /// @return The image is being returned.
         private void saveToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            if (Image == null)
+            var image = ImageView.SelectedImage;
+            if (image == null)
                 return;
-            saveTiffFileDialog.FileName = Path.GetFileNameWithoutExtension(Image.Filename);
-            if (saveTiffFileDialog.ShowDialog() != DialogResult.OK)
+            saveTiffFileDialog.FileName = Path.GetFileNameWithoutExtension(image.Filename);
+            if (saveTiffFileDialog.ShowDialog(this) != DialogResult.OK)
                 return;
-            string[] sts = new string[1];
-            sts[0] = ImageView.SelectedImage.ID;
+
             StartProgress("Saving selected Tiff.", "Saving");
-            BioImage.SaveSeries(sts, saveTiffFileDialog.FileName);
-            StopProgress();
+            try
+            {
+                BioImage.SaveFile(saveTiffFileDialog.FileName, image.ID);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Save TIFF", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                StopProgress();
+            }
         }
 
         /// If the user presses the "S" key while holding down the "Control" key, then the "Save" menu
@@ -580,7 +591,10 @@ namespace BioImager
         {
             if (openCSVFileDialog.ShowDialog() != DialogResult.OK)
                 return;
+            App.tools?.FinishAnnotationGesture();
+            using var edit = AnnotationHistory.Begin(ImageView.SelectedImage, "import CSV ROIs");
             ImageView.SelectedImage.Annotations.AddRange(BioImage.ImportROIsCSV(openCSVFileDialog.FileName));
+            ImageView.RefreshAnnotationHistory(ImageView.SelectedImage);
         }
 
         /// This function exports the ROIs of all the images in a folder to a CSV file
@@ -701,11 +715,11 @@ namespace BioImager
         {
             if (Viewer == null)
                 return;
-            BioImage.AutoThreshold(ImageView.SelectedImage, true);
-            if (ImageView.SelectedImage.bitsPerPixel > 8)
-                ImageView.SelectedImage.StackThreshold(true);
-            else
-                ImageView.SelectedImage.StackThreshold(false);
+            ImageCommandHistory.Run(ImageView.SelectedImage, "auto threshold", () =>
+            {
+                BioImage.AutoThreshold(ImageView.SelectedImage, true);
+                ImageView.SelectedImage.StackThreshold(ImageView.SelectedImage.bitsPerPixel > 8);
+            });
         }
 
 
@@ -759,15 +773,25 @@ namespace BioImager
         /// @return The file name of the image.
         private void saveOMEToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            if (Image == null)
+            var image = ImageView.SelectedImage;
+            if (image == null)
                 return;
-            saveOMEFileDialog.FileName = Path.GetFileNameWithoutExtension(ImageView.SelectedImage.Filename);
-            if (saveOMEFileDialog.ShowDialog() != DialogResult.OK)
+            string name = Path.GetFileNameWithoutExtension(image.Filename);
+            saveOMEFileDialog.FileName = name.EndsWith(".ome", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+            if (saveOMEFileDialog.ShowDialog(this) != DialogResult.OK)
                 return;
-            foreach (string file in saveOMEFileDialog.FileNames)
+
+            StartProgress("Saving selected OME.", "Saving OME");
+            try
             {
-                StartProgress("Saving selected OME.", "Saving OME");
-                BioImage.SaveOME(file, Image.ID);
+                BioImage.SaveOME(image, saveOMEFileDialog.FileName);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Save OME-TIFF", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
                 StopProgress();
             }
         }
@@ -803,7 +827,7 @@ namespace BioImager
         /// @param EventArgs This is the event arguments.
         private void to8BitToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            Image.To8Bit();
+            ImageCommandHistory.Run(ImageView.SelectedImage, "convert to 8-bit", () => Image.To8Bit());
         }
 
         /// It converts the image to 16 bit
@@ -813,7 +837,7 @@ namespace BioImager
         /// and provides a value to use with events that do not include event data.
         private void to16BitToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            Image.To16Bit();
+            ImageCommandHistory.Run(ImageView.SelectedImage, "convert to 16-bit", () => Image.To16Bit());
         }
 
         /// It opens a new form called "filters" when the user clicks on the "Filters" menu item
@@ -833,7 +857,7 @@ namespace BioImager
         /// and provides a value to use for events that do not include event data.
         private void bit8ToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            Image.To8Bit();
+            ImageCommandHistory.Run(ImageView.SelectedImage, "convert to 8-bit", () => Image.To8Bit());
             Viewer.InitGUI();
             Viewer.UpdateImages();
         }
@@ -845,7 +869,7 @@ namespace BioImager
         /// and provides a value to use for events that do not include event data.
         private void bit16ToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            Image.To16Bit();
+            ImageCommandHistory.Run(ImageView.SelectedImage, "convert to 16-bit", () => Image.To16Bit());
             Viewer.InitGUI();
             Viewer.UpdateImages();
         }
@@ -856,7 +880,7 @@ namespace BioImager
         /// @param EventArgs The event arguments.
         private void to24BitToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            Image.To24Bit();
+            ImageCommandHistory.Run(ImageView.SelectedImage, "convert to 24-bit", () => Image.To24Bit());
             //We update the viewer gui since there are less planes now.
             Viewer.InitGUI();
             Viewer.UpdateImages();
@@ -868,7 +892,7 @@ namespace BioImager
         /// @param EventArgs The event arguments.
         private void to48BitToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            Image.To48Bit();
+            ImageCommandHistory.Run(ImageView.SelectedImage, "convert to 48-bit", () => Image.To48Bit());
             //We update the viewer gui since there are less planes now.
             Viewer.InitGUI();
             Viewer.UpdateImages();
@@ -880,7 +904,7 @@ namespace BioImager
         /// @param EventArgs The event arguments.
         private void to32BitToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            Image.To32Bit();
+            ImageCommandHistory.Run(ImageView.SelectedImage, "convert to 32-bit", () => Image.To32Bit());
             Viewer.InitGUI();
             Viewer.UpdateImages();
         }
@@ -909,6 +933,7 @@ namespace BioImager
         /// @return The selected index of the tab control.
         private void tabControl_SelectedIndexChanged(object sender, EventArgs e)
         {
+            App.tools?.FinishAnnotationGesture();
             if (tabControl.SelectedIndex == -1)
                 return;
             //We update the view status based on tab.
@@ -927,6 +952,7 @@ namespace BioImager
             //We update the active Viewer.
             App.viewer = Viewer;
             Viewer.SelectedIndex = 0;
+            UpdateHistoryMenu();
         }
 
         /// It removes the selected tab from the tab control, disposes of the image view, removes the
@@ -940,11 +966,13 @@ namespace BioImager
         {
             if (tabControl.SelectedIndex == -1)
                 return;
+            App.tools?.FinishAnnotationGesture();
             ImageView v = (ImageView)tabControl.SelectedTab.Controls[0];
             tabControl.TabPages.RemoveAt(tabControl.SelectedIndex);
             v.Dispose();
             foreach (BioImage item in v.Images)
             {
+                AnnotationHistory.For(item).Clear();
                 Images.RemoveImage(item);
                 item.Dispose();
             }
@@ -1049,12 +1077,7 @@ namespace BioImager
         /// @param EventArgs 
         private void saveToolStripMenuItem1_Click(object sender, EventArgs e)
         {
-            if (saveTiffFileDialog.ShowDialog() == DialogResult.OK)
-            {
-                StartProgress("Saving selected Tiff", "Saving");
-                BioImage.SaveFile(ImageView.SelectedImage.ID, saveTiffFileDialog.FileName);
-                StopProgress();
-            }
+            saveToolStripMenuItem_Click(sender, e);
         }
 
         /// If the user clicks the "Save OME" menu item, then show the save file dialog and if the user
@@ -1064,8 +1087,7 @@ namespace BioImager
         /// @param EventArgs The event arguments.
         private void saveOMEToolStripMenuItem1_Click(object sender, EventArgs e)
         {
-            if (saveOMEFileDialog.ShowDialog() == DialogResult.OK)
-                BioImage.SaveOME(ImageView.SelectedImage.ID, saveOMEFileDialog.FileName);
+            saveOMEToolStripMenuItem_Click(sender, e);
         }
         /// It clears the dropdown menu, then adds each item in the recent list to the dropdown menu.
         /// 
@@ -1418,7 +1440,7 @@ namespace BioImager
                 return;
             string st = e.ClickedItem.Text;
             RotateFlipType rot = (RotateFlipType)Enum.Parse(typeof(RotateFlipType), st);
-            ImageView.SelectedImage.RotateFlip(rot);
+            ImageCommandHistory.Run(ImageView.SelectedImage, "rotate or flip image", () => ImageView.SelectedImage.RotateFlip(rot));
             Viewer.UpdateImage();
             Viewer.UpdateView();
         }
@@ -1475,10 +1497,11 @@ namespace BioImager
         /// @param EventArgs The event arguments.
         private void switchRedBlueToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            foreach (AForge.Bitmap bf in ImageView.SelectedImage.Buffers)
+            ImageCommandHistory.Run(ImageView.SelectedImage, "switch red and blue", () =>
             {
-                bf.SwitchRedBlue();
-            }
+                foreach (AForge.Bitmap bf in ImageView.SelectedImage.Buffers)
+                    bf.SwitchRedBlue();
+            });
             Viewer.UpdateImages();
         }
         /// This function creates a new function form and shows it
@@ -1528,7 +1551,18 @@ namespace BioImager
         /// @param EventArgs The event arguments.
         private void xMLToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            XMLView v = new XMLView(BioImage.OpenXML(ImageView.SelectedImage.file));
+            if (ImageView.SelectedImage is not { } image)
+                return;
+
+            string? description = BioImage.OpenXML(image.file);
+            if (string.IsNullOrWhiteSpace(description))
+            {
+                MessageBox.Show(this, "This image has no embedded TIFF description.", "Image Metadata",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            XMLView v = new XMLView(description);
             v.Show();
         }
 
@@ -1561,6 +1595,8 @@ namespace BioImager
         {
             if (openImageJROI.ShowDialog() != DialogResult.OK)
                 return;
+            App.tools?.FinishAnnotationGesture();
+            using var edit = AnnotationHistory.Begin(ImageView.SelectedImage, "import ImageJ ROIs");
             foreach (string item in openImageJROI.FileNames)
             {
                 ImageView.SelectedImage.Annotations.Add(ImageJ.RoiDecoder.open(item));
@@ -1644,7 +1680,10 @@ namespace BioImager
         {
             if (openFilesDialog.ShowDialog() != DialogResult.OK)
                 return;
+            App.tools?.FinishAnnotationGesture();
+            using var edit = AnnotationHistory.Begin(ImageView.SelectedImage, "import GeoJSON ROIs");
             ImageView.SelectedImage.Annotations.AddRange(QuPath.ReadROI(openFilesDialog.FileName, ImageView.SelectedImage));
+            ImageView.RefreshAnnotationHistory(ImageView.SelectedImage);
         }
 
         private void exportGeoJSONROIFromSelectedImageToolStripMenuItem_Click(object sender, EventArgs e)

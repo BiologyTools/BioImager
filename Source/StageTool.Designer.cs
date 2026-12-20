@@ -75,6 +75,11 @@ namespace BioImager
             topMostBox = new CheckBox();
             setObjBut = new Button();
             label2 = new Label();
+            savedCaptureName = new Label();
+            savedCaptureFolder = new Label();
+            savedCaptureExtent = new Label();
+            exposureFeedback = new CameraExposureFeedback();
+            savedCaptureToolTip = new ToolTip(components);
             timer = new System.Windows.Forms.Timer(components);
             menuStrip.SuspendLayout();
             contextMenuStrip2.SuspendLayout();
@@ -137,6 +142,7 @@ namespace BioImager
             // 
             // moveYBox
             // 
+            moveYBox.AccessibleName = "Y step in microns";
             moveYBox.BackColor = Color.FromArgb(49, 91, 138);
             moveYBox.DecimalPlaces = 4;
             moveYBox.ForeColor = Color.White;
@@ -153,15 +159,16 @@ namespace BioImager
             // 
             label1.AutoSize = true;
             label1.ForeColor = Color.White;
-            label1.Location = new Point(199, 74);
+            label1.Location = new Point(171, 75);
             label1.Margin = new Padding(4, 0, 4, 0);
             label1.Name = "label1";
-            label1.Size = new Size(34, 15);
+            label1.Size = new Size(64, 15);
             label1.TabIndex = 6;
-            label1.Text = "SizeX";
+            label1.Text = "X step (µm)";
             // 
             // moveXBox
             // 
+            moveXBox.AccessibleName = "X step in microns";
             moveXBox.BackColor = Color.FromArgb(49, 91, 138);
             moveXBox.DecimalPlaces = 4;
             moveXBox.ForeColor = Color.White;
@@ -294,10 +301,11 @@ namespace BioImager
             label10.Name = "label10";
             label10.Size = new Size(25, 15);
             label10.TabIndex = 179;
-            label10.Text = "μm";
+            label10.Text = "µm";
             // 
             // focusInterval
             // 
+            focusInterval.AccessibleName = "Autofocus interval in microns";
             focusInterval.BackColor = Color.FromArgb(49, 91, 138);
             focusInterval.DecimalPlaces = 2;
             focusInterval.ForeColor = Color.White;
@@ -437,12 +445,13 @@ namespace BioImager
             label7.Location = new Point(110, 248);
             label7.Margin = new Padding(4, 0, 4, 0);
             label7.Name = "label7";
-            label7.Size = new Size(46, 15);
+            label7.Size = new Size(64, 15);
             label7.TabIndex = 29;
-            label7.Text = "Interval";
+            label7.Text = "Z step (µm)";
             // 
             // fIntervalBox
             // 
+            fIntervalBox.AccessibleName = "Z step in microns";
             fIntervalBox.BackColor = Color.FromArgb(49, 91, 138);
             fIntervalBox.DecimalPlaces = 6;
             fIntervalBox.ForeColor = Color.White;
@@ -523,7 +532,7 @@ namespace BioImager
             sliceBox.ForeColor = Color.White;
             sliceBox.Location = new Point(14, 218);
             sliceBox.Margin = new Padding(4, 3, 4, 3);
-            sliceBox.Maximum = new decimal(new int[] { 100000, 0, 0, 0 });
+            sliceBox.Maximum = new decimal(new int[] { 1000001, 0, 0, 0 });
             sliceBox.Minimum = new decimal(new int[] { 1, 0, 0, 0 });
             sliceBox.Name = "sliceBox";
             sliceBox.Size = new Size(92, 23);
@@ -539,7 +548,7 @@ namespace BioImager
             label3.Name = "label3";
             label3.Size = new Size(25, 15);
             label3.TabIndex = 20;
-            label3.Text = "μm";
+            label3.Text = "µm";
             // 
             // label11
             // 
@@ -549,7 +558,7 @@ namespace BioImager
             label11.Name = "label11";
             label11.Size = new Size(25, 15);
             label11.TabIndex = 19;
-            label11.Text = "μm";
+            label11.Text = "µm";
             // 
             // stackBut
             // 
@@ -560,12 +569,13 @@ namespace BioImager
             stackBut.Name = "stackBut";
             stackBut.Size = new Size(122, 29);
             stackBut.TabIndex = 16;
-            stackBut.Text = "Take Image Stack";
+            stackBut.Text = "Take Z-Stack…";
             stackBut.UseVisualStyleBackColor = false;
             stackBut.Click += stackBut_Click;
             // 
             // upperLimBox
             // 
+            upperLimBox.AccessibleName = "Upper focus limit in microns";
             upperLimBox.BackColor = Color.FromArgb(49, 91, 138);
             upperLimBox.DecimalPlaces = 4;
             upperLimBox.ForeColor = Color.White;
@@ -580,6 +590,7 @@ namespace BioImager
             // 
             // lowerLimBox
             // 
+            lowerLimBox.AccessibleName = "Lower focus limit in microns";
             lowerLimBox.BackColor = Color.FromArgb(49, 91, 138);
             lowerLimBox.DecimalPlaces = 4;
             lowerLimBox.ForeColor = Color.White;
@@ -634,12 +645,46 @@ namespace BioImager
             // 
             label2.AutoSize = true;
             label2.ForeColor = Color.White;
-            label2.Location = new Point(199, 104);
+            label2.Location = new Point(171, 105);
             label2.Margin = new Padding(4, 0, 4, 0);
             label2.Name = "label2";
-            label2.Size = new Size(34, 15);
+            label2.Size = new Size(64, 15);
             label2.TabIndex = 8;
-            label2.Text = "SizeY";
+            label2.Text = "Y step (µm)";
+            // 
+            // savedCaptureName
+            // 
+            savedCaptureName.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            savedCaptureName.AutoEllipsis = true;
+            savedCaptureName.Location = new Point(8, 392);
+            savedCaptureName.Name = "savedCaptureName";
+            savedCaptureName.Size = new Size(319, 19);
+            savedCaptureName.Text = "No capture saved yet";
+            // 
+            // savedCaptureFolder
+            // 
+            savedCaptureFolder.AccessibleName = "Last saved capture folder";
+            savedCaptureFolder.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            savedCaptureFolder.AutoEllipsis = true;
+            savedCaptureFolder.Location = new Point(8, 413);
+            savedCaptureFolder.Name = "savedCaptureFolder";
+            savedCaptureFolder.Size = new Size(319, 19);
+            savedCaptureFolder.Visible = false;
+            // 
+            // savedCaptureExtent
+            // 
+            savedCaptureExtent.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            savedCaptureExtent.Location = new Point(8, 434);
+            savedCaptureExtent.Name = "savedCaptureExtent";
+            savedCaptureExtent.Size = new Size(319, 19);
+            savedCaptureExtent.Visible = false;
+            // 
+            // exposureFeedback
+            // 
+            exposureFeedback.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            exposureFeedback.Location = new Point(8, 455);
+            exposureFeedback.Name = "exposureFeedback";
+            exposureFeedback.Size = new Size(319, 19);
             // 
             // timer
             // 
@@ -651,7 +696,11 @@ namespace BioImager
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
             BackColor = Color.FromArgb(95, 122, 156);
-            ClientSize = new Size(335, 387);
+            ClientSize = new Size(335, 481);
+            Controls.Add(exposureFeedback);
+            Controls.Add(savedCaptureExtent);
+            Controls.Add(savedCaptureFolder);
+            Controls.Add(savedCaptureName);
             Controls.Add(panel2);
             Controls.Add(menuStrip);
             ForeColor = Color.White;
@@ -727,5 +776,10 @@ namespace BioImager
         private Label label9;
         private NumericUpDown focusInterval;
         private Label label10;
+        private Label savedCaptureName;
+        private Label savedCaptureFolder;
+        private Label savedCaptureExtent;
+        private CameraExposureFeedback exposureFeedback;
+        private ToolTip savedCaptureToolTip;
     }
 }

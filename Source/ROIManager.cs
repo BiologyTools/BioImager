@@ -14,6 +14,13 @@ namespace BioImager
 {
     public partial class ROIManager : Form
     {
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (msg.Msg == 0x0100 && ActiveControl is not TextBoxBase && ActiveControl is not ComboBox &&
+                App.tabsView?.HandleHistoryShortcut(keyData) == true)
+                return true;
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
         public ROIManager()
         {
             InitializeComponent();
@@ -21,8 +28,32 @@ namespace BioImager
             {
                 typeBox.Items.Add(item);
             }
+            // Treat a typing or spinner session as one edit.
+            foreach (Control control in new Control[] { xBox, yBox, wBox, hBox, zBox, cBox, tBox,
+                rBox, gBox, bBox, strokeWBox, pointXBox, pointYBox, typeBox, idBox, textBox })
+            {
+                control.Enter += (_, _) =>
+                {
+                    roiFieldEdit?.Dispose();
+                    roiFieldEdit = BeginRoiEdit("edit ROI properties");
+                };
+                control.Leave += (_, _) => FinishRoiFieldEdit();
+            }
         }
         public ROI anno = new ROI();
+        private bool updatingSelection;
+        private IDisposable? roiFieldEdit;
+        private void FinishRoiFieldEdit()
+        {
+            roiFieldEdit?.Dispose();
+            roiFieldEdit = null;
+        }
+        private IDisposable BeginRoiEdit(string name)
+        {
+            App.tools?.FinishAnnotationGesture();
+            return AnnotationHistory.Begin(Images.images.FirstOrDefault(image => image.Annotations.Contains(anno))
+                ?? ImageView.SelectedImage, name);
+        }
         public void UpdateAnnotationList()
         {
             if (ImageView.SelectedImage == null)
@@ -45,13 +76,15 @@ namespace BioImager
         {
             if (ImageView.SelectedImage == null)
                 return;
+            using var edit = BeginRoiEdit("update ROI");
             ImageView.SelectedImage.Annotations[index] = an;
             UpdateOverlay();
         }
         private void xBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI position");
             anno.BoundingBox = new RectangleD((double)xBox.Value, anno.BoundingBox.Y, anno.BoundingBox.W, anno.BoundingBox.H);
             if (anno.type == ROI.Type.Rectangle || anno.type == ROI.Type.Ellipse)
                 anno.Validate();
@@ -60,8 +93,9 @@ namespace BioImager
         }
         private void yBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI position");
             anno.BoundingBox = new RectangleD(anno.BoundingBox.X, (double)yBox.Value, anno.BoundingBox.W, anno.BoundingBox.H);
             if (anno.type == ROI.Type.Rectangle || anno.type == ROI.Type.Ellipse)
                 anno.Validate();
@@ -69,8 +103,9 @@ namespace BioImager
         }
         private void wBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI size");
             if(anno.type == ROI.Type.Rectangle || anno.type == ROI.Type.Ellipse)
             {
                 anno.BoundingBox = new RectangleD(anno.BoundingBox.X, anno.BoundingBox.Y,(double)wBox.Value, anno.BoundingBox.H);
@@ -80,8 +115,9 @@ namespace BioImager
         }
         private void hBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI size");
             anno.BoundingBox = new RectangleD(anno.BoundingBox.X, anno.BoundingBox.Y, anno.BoundingBox.W, (double)hBox.Value);
             if (anno.type == ROI.Type.Rectangle || anno.type == ROI.Type.Ellipse)
                 anno.Validate();
@@ -97,64 +133,73 @@ namespace BioImager
 
         private void zBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI coordinate");
             anno.coord.Z = (int)zBox.Value;
             UpdateOverlay();
         }
         private void cBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI coordinate");
             anno.coord.C = (int)cBox.Value;
             UpdateOverlay();
         }
         private void tBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
-            anno.coord.T = (int)cBox.Value;
+            using var edit = BeginRoiEdit("edit ROI coordinate");
+            anno.coord.T = (int)tBox.Value;
             UpdateOverlay();
         }
         private void rBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI color");
             anno.strokeColor = Color.FromArgb((byte)rBox.Value, anno.strokeColor.G, anno.strokeColor.B);
             UpdateOverlay();
         }
         private void gBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI color");
             anno.strokeColor = Color.FromArgb(anno.strokeColor.R, (byte)gBox.Value, anno.strokeColor.B);
             UpdateOverlay();
         }
         private void bBox_ValueChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI color");
             anno.strokeColor = Color.FromArgb(anno.strokeColor.R, anno.strokeColor.G, (byte)bBox.Value);
             UpdateOverlay();
         }
         private void typeBox_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI type");
             anno.type = (ROI.Type)typeBox.SelectedItem;
             UpdateOverlay();
         }
         private void textBox_TextChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI text");
             anno.Text = textBox.Text;
             UpdateOverlay();
         }
         private void idBox_TextChanged(object sender, EventArgs e)
         {
-            if (roiView.SelectedItems.Count == 0)
+            if (updatingSelection || roiView.SelectedItems.Count == 0)
                 return;
+            using var edit = BeginRoiEdit("edit ROI ID");
             anno.id = idBox.Text;
             UpdateOverlay();
         }
@@ -172,6 +217,9 @@ namespace BioImager
         {
             if (roiView.SelectedItems.Count == 0)
                 return;
+            updatingSelection = true;
+            try
+            {
             ListViewItem it = roiView.SelectedItems[0];
             anno = (ROI)it.Tag;
             if(App.viewer!=null)
@@ -218,6 +266,8 @@ namespace BioImager
             textBox.Text = anno.Text;
             typeBox.SelectedIndex = (int)anno.type;
             UpdatePointBox();
+            }
+            finally { updatingSelection = false; }
         }
         private void updateBut_Click(object sender, EventArgs e)
         {
@@ -225,11 +275,15 @@ namespace BioImager
                 return;
             if (ImageView.SelectedImage == null)
                 return;
+            using var edit = BeginRoiEdit("update ROI");
             ImageView.SelectedImage.Annotations[roiView.SelectedIndices[0]] = anno;
             UpdateOverlay();
         }
         private void addButton_Click(object sender, EventArgs e)
         {
+            if (ImageView.SelectedImage == null)
+                return;
+            using var edit = BeginRoiEdit("add ROI");
             ImageView.SelectedImage.Annotations.Add(anno);
             UpdateOverlay();
         }
@@ -245,20 +299,22 @@ namespace BioImager
         }
         private void pointXBox_ValueChanged(object sender, EventArgs e)
         {
-            if (anno == null)
+            if (updatingSelection || anno == null)
                 return;
             if (anno.type == ROI.Type.Rectangle || anno.type == ROI.Type.Ellipse)
                 return;
+            using var edit = BeginRoiEdit("edit ROI point");
             anno.UpdatePoint(new PointD((double)pointXBox.Value, (double)pointYBox.Value),(int)pointIndexBox.Value);
             anno.UpdateBoundingBox();
             UpdateOverlay();
         }
         private void pointYBox_ValueChanged(object sender, EventArgs e)
         {
-            if (anno == null)
+            if (updatingSelection || anno == null)
                 return;
             if (anno.type == ROI.Type.Rectangle || anno.type == ROI.Type.Ellipse)
                 return;
+            using var edit = BeginRoiEdit("edit ROI point");
             anno.UpdatePoint(new PointD((double)pointXBox.Value, (double)pointYBox.Value), (int)pointIndexBox.Value);
             anno.UpdateBoundingBox();
             UpdateOverlay();
@@ -269,8 +325,14 @@ namespace BioImager
             if (anno == null)
                 return;
             PointD d = anno.GetPoint((int)pointIndexBox.Value);
+            bool wasUpdating = updatingSelection;
+            updatingSelection = true;
+            try
+            {
             pointXBox.Value = (int)d.X;
             pointYBox.Value = (int)d.Y;
+            }
+            finally { updatingSelection = wasUpdating; }
         }
         private void pointIndexBox_ValueChanged(object sender, EventArgs e)
         {
@@ -282,13 +344,15 @@ namespace BioImager
                 return;
             if (fontDialog.ShowDialog() != DialogResult.OK)
                 return;
+            using var edit = BeginRoiEdit("edit ROI font");
             anno.family = fontDialog.Font.FontFamily.ToString();
             anno.fontSize = fontDialog.Font.Size;
         }
         private void strokeWBox_ValueChanged(object sender, EventArgs e)
         {
-            if (anno == null)
+            if (updatingSelection || anno == null)
                 return;
+            using var edit = BeginRoiEdit("edit ROI stroke width");
             anno.strokeWidth = (int)strokeWBox.Value;
             UpdateOverlay();
         }
@@ -326,6 +390,9 @@ namespace BioImager
 
         private void deleteToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (ImageView.SelectedImage == null)
+                return;
+            using var edit = BeginRoiEdit("delete ROIs");
             for (int i = 0; i < roiView.SelectedItems.Count; i++)
             {
                 ImageView.SelectedImage.Annotations.Remove((ROI)roiView.SelectedItems[i].Tag);

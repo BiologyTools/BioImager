@@ -2,13 +2,8 @@
 using NetVips;
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Data;
-using System.Diagnostics;
-using System.Drawing;
-using System.IO.Compression;
+using System.Configuration;
 using System.Linq;
-using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using BioLib;
@@ -16,7 +11,6 @@ namespace BioImager
 {
     public partial class SlideImager : Form
     {
-        private static Stopwatch Stopwatch = new Stopwatch();
         /// Convert a point in the stage coordinate system to a point in the image coordinate system
         /// 
         /// @param PointD 
@@ -40,7 +34,7 @@ namespace BioImager
             }
             public override string ToString()
             {
-                return "Focus:" + Focus + ", Objective:" + Objective;
+                return $"Focus {Focus:G} µm · Objective {Objective}";
             }
         }
         public class Level
@@ -205,29 +199,26 @@ namespace BioImager
                 RectangleD r = Microscope.GetObjectiveViewRectangle();
                 int w = (int)Math.Ceiling(l.Width / r.W);
                 int h = (int)Math.Ceiling(l.Height / r.H);
-                count = w * h;
                 bool leftright = false;
                 for (int y = 0; y < h; y++)
                 {
                     for (int x = 0; x < w; x++)
                     {
                         Point3D pd = Microscope.GetPosition();
-                        l.ImageTile(new PointD(pd.X, pd.Y),(w * h) - ((y * w) + x));
-                        SlideImager.progress = (int)((double)((y * w) + x) / (double)(w * h));
+                        l.ImageTile(new PointD(pd.X, pd.Y));
                         if (leftright)
                             Microscope.MoveFieldLeft();
                         else
                             Microscope.MoveFieldRight();
                     }
                     Point3D p = Microscope.GetPosition();
-                    l.ImageTile(new PointD(p.X, p.Y), (w * h) - ((y * w) + w));
+                    l.ImageTile(new PointD(p.X, p.Y));
                     leftright = !leftright;
                     Microscope.MoveFieldDown();
                 }
             }
-            private void ImageTile(PointD loc, int tiles)
+            private void ImageTile(PointD loc)
             {
-                Stopwatch.Restart();
             A:
                 BioImage b = Microscope.TakeImage(false, false, false);
                 if (b == null)
@@ -245,154 +236,688 @@ namespace BioImager
                 Parent.VipsImage = Parent.VipsImage.Insert(im, (int)pd.X, (int)pd.Y);
                 im.Dispose();
                 b.Dispose();
-                Stopwatch.Stop();
-                status = "Time Left:" + (Stopwatch.Elapsed * tiles).ToString();
             }
         }
-        private Level SlideLevel { get; set; } = null;
-        private List<BaseLevel> Levels { get; set; } = new List<BaseLevel>();
+        private CancellationTokenSource? activeScan;
+        private CancellationTokenSource? activeScanStop;
+        private bool updatingScanSettings;
+        private bool zarrOutput;
+        private bool checkingSetupInputs;
+        private bool preparingResume;
+        private CameraFrameSize? estimateCamera;
+        private ulong? destinationFree;
+        internal bool CanResumeScan => activeScan == null && !preparingResume && !IsDisposed && !Disposing;
+        internal event EventHandler? ResumeStateChanged;
+
         public SlideImager()
         {
             InitializeComponent();
-            foreach (Objectives.Objective o in Microscope.Objectives.List)
+            RestoreLastScanPath();
+            var resumeMenu = new ContextMenuStrip();
+            var resumeLast = new ToolStripMenuItem("Resume last saved scan…");
+            resumeLast.Click += async (_, _) =>
             {
-                objBox.Items.Add(o);
-            }
-            foreach (Enums.ForeignTiffCompression o in (Enums.ForeignTiffCompression[])Enum.GetValues(typeof(Enums.ForeignTiffCompression)))
+                if (GetAvailableLastScan() is { Partial: true } scan)
+                    await ConfirmResumeScanAsync(scan.Path, scan.Zarr);
+            };
+            resumeMenu.Items.Add(resumeLast);
+            resumeMenu.Items.Add(new ToolStripSeparator());
+            resumeMenu.Items.Add("Resume OME-TIFF…", null, async (_, _) => await ChooseResumeScanAsync(zarr: false));
+            resumeMenu.Items.Add("Resume OME-Zarr…", null, async (_, _) => await ChooseResumeScanAsync(zarr: true));
+            resumeMenu.Items.Add(new ToolStripSeparator());
+            resumeMenu.Items.Add("Recover interrupted scan…", null, async (_, _) => await RecoverMosaicAsync());
+            resumeMenu.Opening += (_, _) => resumeLast.Enabled = CanResumeScan && GetAvailableLastScan() is { Partial: true };
+            resumeBut.ContextMenuStrip = resumeMenu;
+            resumeBut.Click += (_, _) => resumeMenu.Show(resumeBut, new System.Drawing.Point(0, resumeBut.Height));
+            Disposed += (_, _) => resumeMenu.Dispose();
+            objBox.Items.AddRange(Microscope.Objectives.List.ToArray());
+            foreach (var coordinate in new[] { xBox, yBox, wBox, hBox })
+                coordinate.ValueChanged += (_, _) => RefreshStorageEstimate();
+            pyramidBox.CheckedChanged += (_, _) => RefreshStorageEstimate();
+            VisibleChanged += async (_, _) =>
             {
-                compBox.Items.Add(o);
-            }
+                if (Visible)
+                    await ReadSetupInputsAsync();
+            };
+            Activated += (_, _) => UpdateLastScanActions();
+            Shown += (_, _) =>
+            {
+                try
+                {
+                    int objectiveIndex = Microscope.Objectives.GetPosition();
+                    objBox.SelectedIndex = objectiveIndex >= 0 && objectiveIndex < objBox.Items.Count ? objectiveIndex : -1;
+                    SetFocusFromStage();
+                }
+                catch (Exception ex)
+                {
+                    toolStripStatusLabel.Text = ex.Message;
+                }
+            };
         }
-
 
         private void setToStageBut_Click(object sender, EventArgs e)
         {
-            Point3D p = Microscope.GetPosition();
-            xBox.Value = (decimal)p.X;
-            yBox.Value = (decimal)p.Y;
+            Point3D position = Microscope.GetPosition();
+            xBox.Value = (decimal)position.X;
+            yBox.Value = (decimal)position.Y;
         }
 
         private void setSizeBut_Click(object sender, EventArgs e)
         {
-            Point3D p = Microscope.GetPosition();
-            wBox.Value = (decimal)(p.X - (double)xBox.Value);
-            hBox.Value = (decimal)(p.Y - (double)yBox.Value);
+            Point3D position = Microscope.GetPosition();
+            decimal endX = (decimal)position.X;
+            decimal endY = (decimal)position.Y;
+            wBox.Value = Math.Abs(endX - xBox.Value);
+            hBox.Value = Math.Abs(endY - yBox.Value);
+            xBox.Value = Math.Min(xBox.Value, endX);
+            yBox.Value = Math.Min(yBox.Value, endY);
         }
 
-        private void startBut_Click(object sender, EventArgs e)
+        private RectangleD ScanArea => new((double)xBox.Value, (double)yBox.Value, (double)wBox.Value, (double)hBox.Value);
+
+        private BaseLevel[] GetScans() => listBox.Items.Count == 0
+            ? [new BaseLevel((double)focBox.Value, objBox.SelectedIndex)]
+            : listBox.Items.Cast<BaseLevel>().ToArray();
+
+        private async void chooseOutputBut_Click(object sender, EventArgs e)
         {
-            if (saveFileDialog.ShowDialog() != DialogResult.OK)
+            if (saveFileDialog.ShowDialog(this) != DialogResult.OK)
                 return;
-            Microscope.Objectives.SetPosition(Levels[0].Objective);
-            BioImage b = Microscope.TakeImage(false, false, false);
-            SlideLevel = new Level((double)wBox.Value, (double)hBox.Value, b.Buffers[0].PixelFormat, Levels.Count, (Enums.ForeignTiffCompression)compBox.SelectedItem, b.PhysicalSizeX, b.PhysicalSizeY);
-            for (int i = 0; i < Levels.Count; i++)
+            try
             {
-                SlideLevel.Levels[i].Location = b.Volume.Location;
-                SlideLevel.Levels[i].Focus = Levels[i].Focus;
-                SlideLevel.Levels[i].Objective = Levels[i].Objective;
+                bool zarr = saveFileDialog.FilterIndex == 2;
+                destinationBox.Text = GetOutputPaths(saveFileDialog.FileName, zarr, 1)[0];
+                zarrOutput = zarr;
+                await ReadSetupInputsAsync();
             }
-            SlideLevel.PixelFormat = b.Buffers[0].PixelFormat;
-            SlideLevel.PhysicalX = b.PhysicalSizeX;
-            SlideLevel.PhysicalY = b.PhysicalSizeY;
-            timer.Start();
-            RunImaging(saveFileDialog.FileName, SlideLevel, Levels);
-        }
-        static Level level = null;
-        static string ffile = null;
-        static List<BaseLevel> levels;
-        static int prog;
-        static string status = "";
-        static bool imaging = false;
-        static int count = 0;
-        private static int progress { get { return prog; } set { prog = value; } }
-        private static void Image()
-        {
-            for (int i = 0; i < levels.Count; i++)
+            catch (Exception ex)
             {
-                string f = ffile.Replace(".ome.tif", "");
-                A:
+                MessageBox.Show(this, ex.Message, "Slide Imager", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async Task ReadSetupInputsAsync()
+        {
+            if (checkingSetupInputs || !CanResumeScan)
+                return;
+            bool readExposure = exposureInput.RequestedMilliseconds == null;
+            string? destination = destinationBox.TextLength == 0 ? null : Path.GetDirectoryName(destinationBox.Text);
+            if (!readExposure && destination == null)
+                return;
+
+            checkingSetupInputs = true;
+            if (readExposure)
+                exposureInput.ShowReading();
+            estimateCamera = null;
+            destinationFree = null;
+            UpdateOutputButtons();
+            RefreshStorageEstimate();
+            try
+            {
+                var (camera, free, milliseconds) = await Task.Run(() =>
+                {
+                    var size = destination == null ? null : Microscope.ReadCameraFrameSize();
+                    ulong? available = destination == null ? null : CameraStorageEstimate.AvailableBytes(destination);
+                    double? exposure = readExposure ? Microscope.TryReadCameraExposureMilliseconds() : null;
+                    return (size, available, exposure);
+                });
+                estimateCamera = camera;
+                destinationFree = free;
+                if (readExposure && !IsDisposed && !Disposing)
+                    exposureInput.SetCurrentExposure(milliseconds);
+            }
+            finally
+            {
+                checkingSetupInputs = false;
+                if (!IsDisposed)
+                {
+                    UpdateOutputButtons();
+                    RefreshStorageEstimate();
+                }
+            }
+        }
+
+        private void UpdateOutputButtons()
+        {
+            bool outputAvailable = CanResumeScan && !checkingSetupInputs;
+            chooseOutputBut.Enabled = outputAvailable;
+            startBut.Enabled = outputAvailable && destinationBox.TextLength > 0;
+            resumeBut.Enabled = CanResumeScan;
+            ResumeStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void RefreshStorageEstimate()
+        {
+            if (destinationBox.TextLength == 0)
+            {
+                storageLabel.Text = "Choose an output path to estimate storage.";
+                return;
+            }
+            if (checkingSetupInputs)
+            {
+                storageLabel.Text = "Reading camera dimensions and available space…";
+                return;
+            }
+
+            var lines = new List<string>();
+            try
+            {
+                var area = ScanArea;
+                var plans = GetScans().Select(scan => Microscope.GetSlideScanPlan(area, scan.Objective)).ToArray();
+                long fields = plans.Sum(plan => (long)plan.Grid.TileCount);
+                lines.Add($"{plans.Length:N0} {(plans.Length == 1 ? "scan" : "scans")} · {fields:N0} camera fields · {(zarrOutput ? "OME-Zarr" : "OME-TIFF")}");
+                if (estimateCamera is { } camera)
+                {
+                    var (output, peak) = CameraStorageEstimate.ForSlideScans(camera, plans, zarrOutput, pyramidBox.Checked);
+                    lines.Add($"Before compression   {CameraStorageEstimate.FormatBytes(output)} output · {CameraStorageEstimate.FormatBytes(peak)} peak with temporary files");
+                    lines.Add(destinationFree is ulong free
+                        ? $"{CameraStorageEstimate.FormatBytes(free)} free at destination{(peak > free ? " · Estimate exceeds available space" : "")}"
+                        : "Destination space unavailable");
+                }
+                else
+                {
+                    lines.Add("Camera dimensions unavailable");
+                    if (destinationFree is ulong free)
+                        lines.Add($"{CameraStorageEstimate.FormatBytes(free)} free at destination");
+                }
+            }
+            catch (OverflowException)
+            {
+                lines.Add("The scan dimensions exceed the supported range.");
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                lines.Add(ex.Message);
+            }
+            storageLabel.Text = string.Join(Environment.NewLine, lines);
+        }
+
+        private async void startBut_Click(object sender, EventArgs e)
+        {
+            if (!startBut.Enabled)
+                return;
+            try
+            {
+                if (!Microscope.HasDirectCamera)
+                    throw new NotSupportedException("Slide imaging requires Python Microscope, Micro-Manager or a simulated camera.");
+                var area = ScanArea;
+                var scans = GetScans();
+                int[] counts = scans.Select(scan => Microscope.GetSlideScanPlan(area, scan.Objective).Grid.TileCount).ToArray();
+                string[] paths = GetOutputPaths(destinationBox.Text, zarrOutput, scans.Length);
+                bool pyramidal = pyramidBox.Checked;
+                double? exposureMilliseconds = exposureInput.RequestedMilliseconds;
+                await RunScansAsync(paths, counts, zarrOutput, (i, progress, discard, finalization, finish) =>
+                    Microscope.TakeSlideAsync(paths[i], area, scans[i].Objective, scans[i].Focus, pyramidal,
+                        progress, discard, finalization, finish, exposureMilliseconds, exposureFeedback.Report));
+            }
+            catch (Exception ex)
+            {
+                ShowScanError(ex);
+            }
+        }
+
+        private async Task ChooseResumeScanAsync(bool zarr)
+        {
+            if (!CanResumeScan)
+                return;
+            if (ChoosePartialScan(zarr) is { } sourcePath)
+                await ConfirmResumeScanAsync(sourcePath, zarr);
+        }
+
+        private async Task RecoverMosaicAsync()
+        {
+            if (!CanResumeScan || Microscope.IsCameraAcquiring)
+                return;
+            string folder = Path.GetDirectoryName(destinationBox.Text)
+                ?? Path.GetDirectoryName(Properties.Settings.Default.LastSlideScanPath)
+                ?? Properties.Settings.Default.ImagingPath;
+            using var picker = new CameraCaptureRecoveryDialog(folder, mosaic: true);
+            if (picker.ShowDialog(this) != DialogResult.OK || picker.SelectedStagingPath is not { } stage)
+                return;
+
+            using var cancellation = new CancellationTokenSource();
+            activeScan = cancellation;
+            SetScanning(true);
+            stopAndSaveBut.Enabled = false;
+            try
+            {
+                var recovery = await CameraMosaicRecovery.OpenAsync(stage, cancellation.Token);
+                string extent = $"{recovery.Fields.Count:N0} of {recovery.Capture.Plan.Grid.TileCount:N0} fields";
+                string destination = Path.Combine(Path.GetDirectoryName(recovery.StagingPath)!, recovery.RecoveredFileName);
+                using var save = new CameraRecoveryDestinationDialog(recovery.StagingPath, destination, extent, recovery.EstimateStorageAsync);
+                if (IsDisposed || Disposing || !save.Confirm(this) || IsDisposed || Disposing)
+                    return;
+
+                toolStripProgressBar.Style = ProgressBarStyle.Marquee;
+                var progress = new Progress<(string Message, long Completed, long? Total)>(update =>
+                {
+                    if (activeScan != cancellation || IsDisposed || Disposing)
+                        return;
+                    toolStripStatusLabel.Text = update.Message;
+                    toolStripProgressBar.Style = update.Total is > 0 ? ProgressBarStyle.Blocks : ProgressBarStyle.Marquee;
+                    if (update.Total is > 0)
+                        toolStripProgressBar.Value = (int)Math.Clamp(100d * update.Completed / update.Total.Value, 0, 100);
+                });
+                await Task.Run(() => recovery.SaveAsync(save.Destination, progress, cancellation.Token), cancellation.Token);
+                bool partial = recovery.Fields.Count < recovery.Capture.Plan.Grid.TileCount;
+                RecordSavedScan(save.Destination, partial);
+                cancelBut.Enabled = false;
+                toolStripStatusLabel.Text = $"Recovered {recovery.Fields.Count:N0} fields";
+                await CameraSeriesPreviewForm.ShowAsync(this, save.Destination);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                toolStripStatusLabel.Text = "Recovery canceled";
+            }
+            catch (Exception ex) when (CameraPixelChecksum.IsReadError(ex) || ex is ArgumentException or
+                System.Text.Json.JsonException or InvalidOperationException or OverflowException)
+            {
+                if (!IsDisposed && !Disposing)
+                    ShowScanError(ex);
+            }
+            finally
+            {
+                activeScan = null;
+                if (!IsDisposed && !Disposing)
+                {
+                    toolStripProgressBar.Style = ProgressBarStyle.Blocks;
+                    SetScanning(false);
+                }
+            }
+        }
+
+        internal async Task ConfirmResumeScanAsync(string sourcePath, bool zarr, Form? owner = null)
+        {
+            if (!CanResumeScan)
+                return;
+            preparingResume = true;
+            UpdateOutputButtons();
+            try
+            {
+                var source = await CameraSeriesPreview.OpenAsync(sourcePath);
+                if (IsDisposed || Disposing || owner is { IsDisposed: true } or { Disposing: true })
+                    return;
+                var replay = new CameraMosaicReplay(source);
+                using var preview = new CameraResumeScanDialog(replay, zarr);
+                if (!preview.Confirm(owner ?? this) || IsDisposed || Disposing)
+                    return;
+                if (owner != null)
+                {
+                    Show();
+                    Activate();
+                }
+                await ResumeScanAsync(replay, preview.Destination, preview.SaveAsZarr, preview.MatchLastExposure);
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing && owner is not ({ IsDisposed: true } or { Disposing: true }))
+                    ShowScanError(ex, owner);
+            }
+            finally
+            {
+                preparingResume = false;
+                if (!IsDisposed && !Disposing)
+                    UpdateOutputButtons();
+            }
+        }
+
+        private Task ResumeScanAsync(CameraMosaicReplay replay, string path, bool zarr, bool matchLastExposure) =>
+            RunScansAsync([path], [replay.Plan.Grid.TileCount], zarr, (_, progress, discard, finalization, finish) =>
+                Microscope.ResumeSlideScanAsync(replay, path, progress, discard, finalization, finish, matchLastExposure,
+                    exposureFeedback.Report), replay.CapturedFields);
+
+        private string? ChoosePartialScan(bool zarr)
+        {
+            if (zarr)
+            {
+                using var folder = new FolderBrowserDialog
+                {
+                    Description = "Choose the partial OME-Zarr scan",
+                    UseDescriptionForTitle = true,
+                    ShowNewFolderButton = false
+                };
+                return folder.ShowDialog(this) == DialogResult.OK ? folder.SelectedPath : null;
+            }
+            using var file = new OpenFileDialog
+            {
+                Title = "Choose the partial OME-TIFF scan",
+                Filter = "OME-TIFF (*.ome.tif;*.ome.tiff)|*.ome.tif;*.ome.tiff"
+            };
+            return file.ShowDialog(this) == DialogResult.OK ? file.FileName : null;
+        }
+
+        private delegate Task<(string Path, int CapturedTiles, int PlannedTiles)?> AcquireScan(int index, IProgress<int> progress,
+            CancellationToken discard, IProgress<CameraTiffMosaicProgress>? finalization, CancellationToken finish);
+
+        private async Task RunScansAsync(string[] paths, int[] counts, bool zarr, AcquireScan acquire, int copiedFields = 0)
+        {
+            int saved = 0;
+            using var cancellation = new CancellationTokenSource();
+            using var stopAndSave = new CancellationTokenSource();
+            try
+            {
+                foreach (string path in paths)
+                {
+                    if (File.Exists(path) || Directory.Exists(path))
+                        throw new IOException($"The output already exists: {path}");
+                }
+
+                activeScan = cancellation;
+                activeScanStop = stopAndSave;
+                exposureFeedback.Clear();
+                SetScanning(true);
+                for (int i = 0; i < paths.Length; i++)
+                {
+                    int scanNumber = i + 1;
+                    int tiles = counts[i];
+                    toolStripStatusLabel.Text = copiedFields > 0 ? "Reading acquired fields" : $"Scan {scanNumber}/{paths.Length} • 0/{tiles} tiles";
+                    toolStripProgressBar.Style = ProgressBarStyle.Blocks;
+                    toolStripProgressBar.Value = 0;
+                    await Task.Yield();
+                    bool CanReportProgress() => activeScan == cancellation && !cancellation.IsCancellationRequested && saved < scanNumber;
+                    var progress = new Progress<int>(written =>
+                    {
+                        if (!CanReportProgress())
+                            return;
+                        if (written == tiles && scanNumber == paths.Length)
+                            stopAndSaveBut.Enabled = false;
+                        if (stopAndSave.IsCancellationRequested)
+                            return;
+                        toolStripStatusLabel.Text = copiedFields > 0 && written <= copiedFields
+                            ? $"Copied {written} of {copiedFields} acquired fields"
+                            : written == tiles ? $"Scan {scanNumber}/{paths.Length} • Finalizing"
+                            : $"Scan {scanNumber}/{paths.Length} • {written}/{tiles} tiles";
+                        toolStripProgressBar.Value = (int)(100L * written / tiles);
+                    });
+                    var finalization = zarr ? null : new Progress<CameraTiffMosaicProgress>(status =>
+                    {
+                        if (!CanReportProgress())
+                            return;
+                        toolStripProgressBar.Style = status.Percent.HasValue ? ProgressBarStyle.Blocks : ProgressBarStyle.Marquee;
+                        if (status.Percent is int percent)
+                            toolStripProgressBar.Value = percent;
+                        toolStripStatusLabel.Text = $"Scan {scanNumber}/{paths.Length} • {status.StatusText}";
+                    });
+                    var result = await acquire(i, progress, cancellation.Token, finalization, stopAndSave.Token);
+                    if (result is { } mosaic)
+                    {
+                        bool partial = mosaic.CapturedTiles < mosaic.PlannedTiles;
+                        RecordSavedScan(mosaic.Path, partial);
+                        saved++;
+                        if (partial)
+                        {
+                            ShowPartialScan(mosaic.CapturedTiles, mosaic.PlannedTiles);
+                            return;
+                        }
+                    }
+                    if (stopAndSave.IsCancellationRequested && saved < paths.Length)
+                    {
+                        toolStripProgressBar.Style = ProgressBarStyle.Blocks;
+                        toolStripProgressBar.Value = saved == 0 ? 0 : 100;
+                        toolStripStatusLabel.Text = saved == 0 ? (copiedFields > 0 ? "Stopped before capturing another field" : "Stopped before capturing a field")
+                            : $"Scan queue stopped • {saved} {(saved == 1 ? "scan" : "scans")} saved";
+                        return;
+                    }
+                }
+                toolStripProgressBar.Style = ProgressBarStyle.Blocks;
+                toolStripProgressBar.Value = 100;
+                toolStripStatusLabel.Text = paths.Length == 1
+                    ? $"Saved {Path.GetFileName(paths[0])}"
+                    : $"Saved {paths.Length} scans";
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                toolStripStatusLabel.Text = saved == 0 ? "Scan canceled" : $"Scan canceled • {saved} saved";
+            }
+            catch (CameraSlideScanInterruptedException ex)
+            {
+                RecordSavedScan(ex.FilePath, ex.CapturedTiles < ex.PlannedTiles);
+                saved++;
+                cancelBut.Enabled = false;
+                stopAndSaveBut.Enabled = false;
+                ShowPartialScan(ex.CapturedTiles, ex.PlannedTiles);
+                MessageBox.Show(this, $"{ex.Message}{Environment.NewLine}{Environment.NewLine}{ex.FilePath}",
+                    "Slide scan interrupted", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                toolStripStatusLabel.Text = saved == 0 ? "Scan failed" : $"Scan failed • {saved} saved";
+                MessageBox.Show(this, ex.Message, "Slide Imager", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                if (activeScan == cancellation)
+                {
+                    activeScan = null;
+                    activeScanStop = null;
+                    toolStripProgressBar.Style = ProgressBarStyle.Blocks;
+                    if (saved > 0)
+                    {
+                        destinationBox.Clear();
+                        RefreshStorageEstimate();
+                    }
+                    SetScanning(false);
+                }
+            }
+        }
+
+        private void ShowScanError(Exception ex, Form? owner = null)
+        {
+            toolStripStatusLabel.Text = "Scan failed";
+            MessageBox.Show(owner ?? this, ex.Message, "Slide Imager", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        internal static string[] GetOutputPaths(string path, bool zarr, int scanCount)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(scanCount);
+            string extension = zarr ? ".ome.zarr" : ".ome.tif";
+            string[] recognizedExtensions = [".ome.tiff", ".ome.tif", ".ome.zarr", ".tiff", ".tif", ".zarr"];
+            string? oldExtension = recognizedExtensions.FirstOrDefault(e => path.EndsWith(e, StringComparison.OrdinalIgnoreCase));
+            string stem = oldExtension == null ? path : path[..^oldExtension.Length];
+            if (string.IsNullOrWhiteSpace(Path.GetFileName(stem)))
+                throw new ArgumentException("Enter a name for the slide scan.");
+            if (scanCount == 1)
+                return [stem + extension];
+            return Enumerable.Range(1, scanCount).Select(i => $"{stem}-{i:D2}{extension}").ToArray();
+        }
+
+        private void SetScanning(bool scanning)
+        {
+            foreach (Control control in Controls)
+            {
+                if (control != cancelBut && control != stopAndSaveBut && control != statusStrip && control != storageLabel
+                    && control != lastSavedScanLabel && control != lastSavedScanPath && control != exposureFeedback)
+                    control.Enabled = !scanning;
+            }
+            cancelBut.Enabled = scanning;
+            stopAndSaveBut.Enabled = scanning;
+            UpdateLastScanActions();
+            UpdateOutputButtons();
+        }
+
+        private void RecordSavedScan(string path, bool partial)
+        {
+            RememberSavedScan(path, partial);
+            if (IsDisposed || Disposing)
+                return;
+            if (InvokeRequired)
+                Invoke(RestoreLastScanPath);
+            else
+                RestoreLastScanPath();
+        }
+
+        private static void RememberSavedScan(string path, bool partial)
+        {
+            if (!File.Exists(path) && !Directory.Exists(path))
+                return;
+
+            string savedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            var settings = Properties.Settings.Default;
+            lock (settings)
+            {
+                if (settings.LastSlideScanPath == savedPath && settings.LastSlideScanPartial == partial)
+                    return;
+                settings.LastSlideScanPath = savedPath;
+                settings.LastSlideScanPartial = partial;
                 try
                 {
-                    level.ImageLevel(i);
-                    level.Levels[i].SaveLevel(f + "-" + i + ".ome.tif");
+                    settings.Save();
                 }
-                catch (Exception e)
+                catch (Exception ex) when (ex is ConfigurationErrorsException or IOException or UnauthorizedAccessException)
                 {
-                    Console.WriteLine(e.ToString());
-                    goto A;
+                    System.Diagnostics.Trace.WriteLine($"Could not remember the last slide scan: {ex.Message}");
                 }
             }
-            imaging = false;
-            level.SaveLevels(ffile);
         }
-        private static void RunImaging(string file, Level lev, List<BaseLevel> lvs)
+
+        private void RestoreLastScanPath() =>
+            lastSavedScanPath.Text = Properties.Settings.Default.LastSlideScanPath;
+
+        private static (string Path, bool Partial, bool Zarr)? GetAvailableLastScan()
         {
-            imaging = true;
-            level = lev;
-            levels = lvs;
-            ffile = file;
-            Thread th = new Thread(Image);
-            th.Start();
+            var settings = Properties.Settings.Default;
+            (string path, bool partial) saved;
+            lock (settings)
+                saved = (settings.LastSlideScanPath, settings.LastSlideScanPartial);
+            if (string.IsNullOrWhiteSpace(saved.path) || !Path.IsPathFullyQualified(saved.path))
+                return null;
+
+            if (Directory.Exists(saved.path))
+                return (saved.path, saved.partial, true);
+            return File.Exists(saved.path) ? (saved.path, saved.partial, false) : null;
+        }
+
+        private void UpdateLastScanActions() =>
+            reviewBut.Enabled = revealScanBut.Enabled = activeScan == null && GetAvailableLastScan() != null;
+
+        private async void reviewBut_Click(object sender, EventArgs e)
+        {
+            if (activeScan == null && GetAvailableLastScan() is { } scan)
+                await CameraSeriesPreviewForm.ShowAsync(this, scan.Path);
+        }
+
+        private async void revealScanBut_Click(object sender, EventArgs e)
+        {
+            if (activeScan != null || GetAvailableLastScan() is not { } scan)
+                return;
+            string path = scan.Path;
+
+            try
+            {
+                await Task.Run(() => Win32.SelectInExplorer(path));
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                    MessageBox.Show(this, $"{path}{Environment.NewLine}{Environment.NewLine}{ex.Message}",
+                        "Show in File Explorer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                if (!IsDisposed && !Disposing)
+                    UpdateLastScanActions();
+            }
+        }
+
+        private void cancelBut_Click(object sender, EventArgs e)
+        {
+            if (activeScan == null)
+                return;
+            cancelBut.Enabled = false;
+            stopAndSaveBut.Enabled = false;
+            toolStripStatusLabel.Text = "Canceling scan";
+            activeScan.Cancel();
+        }
+
+        private void stopAndSaveBut_Click(object sender, EventArgs e)
+        {
+            if (activeScanStop == null || activeScanStop.IsCancellationRequested)
+                return;
+            stopAndSaveBut.Enabled = false;
+            toolStripStatusLabel.Text = "Stopping and saving";
+            activeScanStop.Cancel();
+        }
+
+        private void ShowPartialScan(int capturedTiles, int plannedTiles)
+        {
+            toolStripProgressBar.Style = ProgressBarStyle.Blocks;
+            toolStripProgressBar.Value = (int)(100L * capturedTiles / plannedTiles);
+            toolStripStatusLabel.Text = $"Partial scan saved • {capturedTiles}/{plannedTiles} fields";
         }
 
         private void addBut_Click(object sender, EventArgs e)
         {
-            BaseLevel bl = new BaseLevel((double)focBox.Value, objBox.SelectedIndex);
-            Levels.Add(bl);
-            listBox.Items.Add(bl);
+            if (objBox.SelectedIndex < 0)
+                return;
+            var scan = new BaseLevel((double)focBox.Value, objBox.SelectedIndex);
+            listBox.SelectedIndex = listBox.Items.Add(scan);
+            RefreshStorageEstimate();
         }
 
         private void SlideImager_FormClosing(object sender, FormClosingEventArgs e)
         {
+            if (activeScan != null)
+                cancelBut_Click(sender, EventArgs.Empty);
+            if (e.CloseReason != CloseReason.UserClosing)
+                return;
             e.Cancel = true;
-            this.Hide();
+            if (activeScan == null)
+                Hide();
         }
 
         private void focBut_Click(object sender, EventArgs e)
         {
-            focBox.Value = (decimal)Microscope.GetFocus();
+            SetFocusFromStage();
+        }
+
+        private void SetFocusFromStage()
+        {
+            focBox.Value = (decimal)Microscope.Focus.GetFocus(true);
         }
 
         private void listBox_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (listBox.SelectedItem == null)
+            if (listBox.SelectedItem is not BaseLevel scan)
                 return;
-            BaseLevel bl = (BaseLevel)listBox.SelectedItem;
-            focBox.Value = (decimal)bl.Focus;
-            objBox.SelectedIndex = bl.Objective;
+            updatingScanSettings = true;
+            try
+            {
+                focBox.Value = (decimal)scan.Focus;
+                objBox.SelectedIndex = scan.Objective;
+            }
+            finally
+            {
+                updatingScanSettings = false;
+            }
         }
 
         private void objBox_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (listBox.SelectedItems.Count > 0)
+            if (!updatingScanSettings && listBox.SelectedItem is BaseLevel scan)
             {
-                BaseLevel bl = (BaseLevel)listBox.SelectedItem;
-                bl.Objective = objBox.SelectedIndex;
+                scan.Objective = objBox.SelectedIndex;
+                listBox.Refresh();
             }
+            if (!updatingScanSettings)
+                RefreshStorageEstimate();
         }
 
         private void focBox_ValueChanged(object sender, EventArgs e)
         {
-            if (listBox.SelectedItems.Count > 0)
+            if (!updatingScanSettings && listBox.SelectedItem is BaseLevel scan)
             {
-                BaseLevel bl = (BaseLevel)listBox.SelectedItem;
-                bl.Focus = (double)focBox.Value;
+                scan.Focus = (double)focBox.Value;
+                listBox.Refresh();
             }
         }
 
         private void remBut_Click(object sender, EventArgs e)
         {
-            if (listBox.SelectedItems.Count > 0)
+            if (listBox.SelectedIndex >= 0)
+            {
                 listBox.Items.RemoveAt(listBox.SelectedIndex);
-        }
-
-        private void timer_Tick(object sender, EventArgs e)
-        {
-            if (!imaging)
-                timer.Stop();
-            toolStripProgressBar.Value = progress * 100;
-            toolStripStatusLabel.Text = status;
+                RefreshStorageEstimate();
+            }
         }
     }
 }

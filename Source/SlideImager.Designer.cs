@@ -52,12 +52,23 @@
             toolStripStatusLabel = new ToolStripStatusLabel();
             toolStripProgressBar = new ToolStripProgressBar();
             startBut = new Button();
+            resumeBut = new Button();
+            stopAndSaveBut = new Button();
+            cancelBut = new Button();
+            reviewBut = new Button();
+            revealScanBut = new Button();
+            chooseOutputBut = new Button();
+            destinationBox = new TextBox();
+            exposureLabel = new Label();
+            exposureInput = new CameraExposureInput();
+            storageLabel = new Label();
             saveFileDialog = new SaveFileDialog();
-            compBox = new ComboBox();
-            label9 = new Label();
+            pyramidBox = new CheckBox();
             focBut = new Button();
             remBut = new Button();
-            timer = new System.Windows.Forms.Timer(components);
+            lastSavedScanLabel = new Label();
+            lastSavedScanPath = new TextBox();
+            exposureFeedback = new CameraExposureFeedback();
             ((System.ComponentModel.ISupportInitialize)xBox).BeginInit();
             ((System.ComponentModel.ISupportInitialize)yBox).BeginInit();
             ((System.ComponentModel.ISupportInitialize)hBox).BeginInit();
@@ -94,7 +105,7 @@
             label3.Name = "label3";
             label3.Size = new Size(209, 15);
             label3.TabIndex = 4;
-            label3.Text = "Define the area of slide to image. (µm)";
+            label3.Text = "Scan region (µm)";
             // 
             // label4
             // 
@@ -129,6 +140,7 @@
             // hBox
             // 
             hBox.BackColor = Color.FromArgb(49, 91, 138);
+            hBox.DecimalPlaces = 3;
             hBox.ForeColor = SystemColors.Window;
             hBox.Location = new Point(478, 31);
             hBox.Maximum = new decimal(new int[] { 100000000, 0, 0, 0 });
@@ -148,6 +160,7 @@
             // wBox
             // 
             wBox.BackColor = Color.FromArgb(49, 91, 138);
+            wBox.DecimalPlaces = 3;
             wBox.ForeColor = SystemColors.Window;
             wBox.Location = new Point(333, 31);
             wBox.Maximum = new decimal(new int[] { 100000000, 0, 0, 0 });
@@ -162,7 +175,7 @@
             setToStageBut.Name = "setToStageBut";
             setToStageBut.Size = new Size(265, 23);
             setToStageBut.TabIndex = 11;
-            setToStageBut.Text = "Set to Area Location to Stage.";
+            setToStageBut.Text = "Use stage position as first corner";
             setToStageBut.UseVisualStyleBackColor = true;
             setToStageBut.Click += setToStageBut_Click;
             // 
@@ -173,7 +186,7 @@
             setSizeBut.Name = "setSizeBut";
             setSizeBut.Size = new Size(265, 23);
             setSizeBut.TabIndex = 12;
-            setSizeBut.Text = "Set Area Size based on stage coordinates.";
+            setSizeBut.Text = "Use stage position as opposite corner";
             setSizeBut.UseVisualStyleBackColor = true;
             setSizeBut.Click += setSizeBut_Click;
             // 
@@ -184,7 +197,7 @@
             addBut.Name = "addBut";
             addBut.Size = new Size(75, 23);
             addBut.TabIndex = 13;
-            addBut.Text = "Add Level";
+            addBut.Text = "Add Scan";
             addBut.UseVisualStyleBackColor = true;
             addBut.Click += addBut_Click;
             // 
@@ -193,26 +206,28 @@
             label1.AutoSize = true;
             label1.Location = new Point(353, 118);
             label1.Name = "label1";
-            label1.Size = new Size(38, 15);
+            label1.Size = new Size(65, 15);
             label1.TabIndex = 15;
-            label1.Text = "Focus";
+            label1.Text = "Focus (µm)";
             // 
             // focBox
             // 
+            focBox.AccessibleName = "Focus (µm)";
             focBox.BackColor = Color.FromArgb(49, 91, 138);
             focBox.DecimalPlaces = 3;
             focBox.ForeColor = SystemColors.Window;
-            focBox.Location = new Point(397, 114);
+            focBox.Location = new Point(424, 114);
             focBox.Maximum = new decimal(new int[] { 100000000, 0, 0, 0 });
             focBox.Minimum = new decimal(new int[] { 1000000000, 0, 0, int.MinValue });
             focBox.Name = "focBox";
-            focBox.Size = new Size(120, 23);
+            focBox.Size = new Size(93, 23);
             focBox.TabIndex = 14;
             focBox.ValueChanged += focBox_ValueChanged;
             // 
             // objBox
             // 
             objBox.BackColor = Color.FromArgb(49, 91, 138);
+            objBox.DropDownStyle = ComboBoxStyle.DropDownList;
             objBox.FormattingEnabled = true;
             objBox.Location = new Point(255, 115);
             objBox.Name = "objBox";
@@ -236,7 +251,7 @@
             label8.Name = "label8";
             label8.Size = new Size(407, 15);
             label8.TabIndex = 18;
-            label8.Text = "Add pyramidal levels. Setting the objective and the focus to use for the area.";
+            label8.Text = "Each objective and focus entry saves a separate scan.";
             // 
             // listBox
             // 
@@ -253,7 +268,7 @@
             // statusStrip
             // 
             statusStrip.Items.AddRange(new ToolStripItem[] { toolStripStatusLabel, toolStripProgressBar });
-            statusStrip.Location = new Point(0, 273);
+            statusStrip.Location = new Point(0, 449);
             statusStrip.Name = "statusStrip";
             statusStrip.Size = new Size(609, 22);
             statusStrip.TabIndex = 20;
@@ -263,7 +278,7 @@
             // 
             toolStripStatusLabel.Name = "toolStripStatusLabel";
             toolStripStatusLabel.Size = new Size(71, 17);
-            toolStripStatusLabel.Text = "Imaging 0/0";
+            toolStripStatusLabel.Text = "Ready";
             // 
             // toolStripProgressBar
             // 
@@ -272,42 +287,138 @@
             // 
             // startBut
             // 
+            startBut.Enabled = false;
             startBut.ForeColor = Color.Black;
-            startBut.Location = new Point(523, 242);
+            startBut.Location = new Point(523, 366);
             startBut.Name = "startBut";
             startBut.Size = new Size(75, 23);
-            startBut.TabIndex = 21;
+            startBut.TabIndex = 35;
             startBut.Text = "Start";
             startBut.UseVisualStyleBackColor = true;
             startBut.Click += startBut_Click;
+            //
+            // stopAndSaveBut
+            //
+            stopAndSaveBut.Enabled = false;
+            stopAndSaveBut.ForeColor = Color.Black;
+            stopAndSaveBut.Location = new Point(338, 366);
+            stopAndSaveBut.Name = "stopAndSaveBut";
+            stopAndSaveBut.Size = new Size(104, 23);
+            stopAndSaveBut.TabIndex = 33;
+            stopAndSaveBut.Text = "Stop and save";
+            stopAndSaveBut.UseVisualStyleBackColor = true;
+            stopAndSaveBut.Click += stopAndSaveBut_Click;
+            //
+            // cancelBut
+            //
+            cancelBut.Enabled = false;
+            cancelBut.ForeColor = Color.Black;
+            cancelBut.Location = new Point(448, 366);
+            cancelBut.Name = "cancelBut";
+            cancelBut.Size = new Size(69, 23);
+            cancelBut.TabIndex = 34;
+            cancelBut.Text = "Cancel";
+            cancelBut.UseVisualStyleBackColor = true;
+            cancelBut.Click += cancelBut_Click;
+            //
+            // reviewBut
+            //
+            reviewBut.Enabled = false;
+            reviewBut.ForeColor = Color.Black;
+            reviewBut.Location = new Point(12, 366);
+            reviewBut.Name = "reviewBut";
+            reviewBut.Size = new Size(126, 23);
+            reviewBut.TabIndex = 30;
+            reviewBut.Text = "Review last scan";
+            reviewBut.UseVisualStyleBackColor = true;
+            reviewBut.Click += reviewBut_Click;
+            //
+            // revealScanBut
+            //
+            revealScanBut.AccessibleName = "Show last scan in File Explorer";
+            revealScanBut.Enabled = false;
+            revealScanBut.ForeColor = Color.Black;
+            revealScanBut.Location = new Point(144, 366);
+            revealScanBut.Name = "revealScanBut";
+            revealScanBut.Size = new Size(94, 23);
+            revealScanBut.TabIndex = 31;
+            revealScanBut.Text = "File Explorer";
+            revealScanBut.UseVisualStyleBackColor = true;
+            revealScanBut.Click += revealScanBut_Click;
+            //
+            // resumeBut
+            //
+            resumeBut.ForeColor = Color.Black;
+            resumeBut.Location = new Point(244, 366);
+            resumeBut.Name = "resumeBut";
+            resumeBut.Size = new Size(88, 23);
+            resumeBut.TabIndex = 32;
+            resumeBut.Text = "Resume scan…";
+            resumeBut.UseVisualStyleBackColor = true;
+            //
+            // chooseOutputBut
+            //
+            chooseOutputBut.ForeColor = Color.Black;
+            chooseOutputBut.Location = new Point(12, 246);
+            chooseOutputBut.Name = "chooseOutputBut";
+            chooseOutputBut.Size = new Size(126, 23);
+            chooseOutputBut.TabIndex = 27;
+            chooseOutputBut.Text = "Choose output…";
+            chooseOutputBut.UseVisualStyleBackColor = true;
+            chooseOutputBut.Click += chooseOutputBut_Click;
+            //
+            // destinationBox
+            //
+            destinationBox.AccessibleName = "Slide scan output path";
+            destinationBox.Location = new Point(144, 246);
+            destinationBox.Name = "destinationBox";
+            destinationBox.ReadOnly = true;
+            destinationBox.Size = new Size(454, 23);
+            destinationBox.TabIndex = 28;
+            // 
+            // exposureLabel
+            // 
+            exposureLabel.AutoSize = true;
+            exposureLabel.Location = new Point(12, 279);
+            exposureLabel.Name = "exposureLabel";
+            exposureLabel.Text = "Exposure (ms)";
+            // 
+            // exposureInput
+            // 
+            exposureInput.Location = new Point(141, 272);
+            exposureInput.Name = "exposureInput";
+            exposureInput.TabIndex = 29;
+            //
+            // storageLabel
+            //
+            storageLabel.Location = new Point(12, 309);
+            storageLabel.Name = "storageLabel";
+            storageLabel.Size = new Size(586, 50);
+            storageLabel.Text = "Choose an output path to estimate storage.";
             // 
             // saveFileDialog
             // 
+            saveFileDialog.AddExtension = false;
+            saveFileDialog.Filter = "OME-TIFF (*.ome.tif)|*.ome.tif|OME-Zarr (*.ome.zarr)|*.ome.zarr";
+            saveFileDialog.OverwritePrompt = false;
             saveFileDialog.SupportMultiDottedExtensions = true;
-            saveFileDialog.Title = "Save Whole Slide Image as.";
+            saveFileDialog.Title = "Save slide scan";
             // 
-            // compBox
+            // pyramidBox
             // 
-            compBox.BackColor = Color.FromArgb(49, 91, 138);
-            compBox.FormattingEnabled = true;
-            compBox.Location = new Point(95, 114);
-            compBox.Name = "compBox";
-            compBox.Size = new Size(91, 23);
-            compBox.TabIndex = 22;
-            // 
-            // label9
-            // 
-            label9.AutoSize = true;
-            label9.Location = new Point(12, 118);
-            label9.Name = "label9";
-            label9.Size = new Size(77, 15);
-            label9.TabIndex = 23;
-            label9.Text = "Compression";
+            pyramidBox.AutoSize = true;
+            pyramidBox.Checked = true;
+            pyramidBox.Location = new Point(12, 117);
+            pyramidBox.Name = "pyramidBox";
+            pyramidBox.Size = new Size(103, 19);
+            pyramidBox.TabIndex = 22;
+            pyramidBox.Text = "Build pyramid";
+            pyramidBox.UseVisualStyleBackColor = true;
             // 
             // focBut
             // 
             focBut.ForeColor = Color.Black;
-            focBut.Location = new Point(442, 88);
+            focBut.Location = new Point(429, 88);
             focBut.Name = "focBut";
             focBut.Size = new Size(75, 23);
             focBut.TabIndex = 24;
@@ -318,30 +429,61 @@
             // remBut
             // 
             remBut.ForeColor = Color.Black;
-            remBut.Location = new Point(429, 242);
+            remBut.Location = new Point(510, 88);
             remBut.Name = "remBut";
             remBut.Size = new Size(88, 23);
-            remBut.TabIndex = 25;
-            remBut.Text = "Remove Level";
+            remBut.TabIndex = 21;
+            remBut.Text = "Remove Scan";
             remBut.UseVisualStyleBackColor = true;
             remBut.Click += remBut_Click;
             // 
-            // timer
+            // lastSavedScanLabel
             // 
-            timer.Interval = 1000;
-            timer.Tick += timer_Tick;
+            lastSavedScanLabel.AutoSize = true;
+            lastSavedScanLabel.Location = new Point(12, 402);
+            lastSavedScanLabel.Name = "lastSavedScanLabel";
+            lastSavedScanLabel.Text = "Last saved scan";
+            // 
+            // lastSavedScanPath
+            // 
+            lastSavedScanPath.AccessibleName = "Last saved scan path";
+            lastSavedScanPath.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            lastSavedScanPath.Location = new Point(144, 399);
+            lastSavedScanPath.Name = "lastSavedScanPath";
+            lastSavedScanPath.ReadOnly = true;
+            lastSavedScanPath.Size = new Size(454, 23);
+            lastSavedScanPath.TabIndex = 36;
+            // 
+            // exposureFeedback
+            // 
+            exposureFeedback.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            exposureFeedback.Location = new Point(12, 426);
+            exposureFeedback.Name = "exposureFeedback";
+            exposureFeedback.Size = new Size(586, 19);
             // 
             // SlideImager
             // 
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
             BackColor = Color.FromArgb(95, 122, 156);
-            ClientSize = new Size(609, 295);
+            ClientSize = new Size(609, 471);
+            Controls.Add(chooseOutputBut);
+            Controls.Add(destinationBox);
+            Controls.Add(exposureLabel);
+            Controls.Add(exposureInput);
+            Controls.Add(storageLabel);
             Controls.Add(remBut);
             Controls.Add(focBut);
-            Controls.Add(label9);
-            Controls.Add(compBox);
+            Controls.Add(pyramidBox);
+            Controls.Add(stopAndSaveBut);
+            Controls.Add(cancelBut);
+            Controls.Add(reviewBut);
+            Controls.Add(revealScanBut);
+            Controls.Add(resumeBut);
             Controls.Add(startBut);
+            Controls.Add(lastSavedScanLabel);
+            Controls.Add(lastSavedScanPath);
+            Controls.Add(exposureFeedback);
             Controls.Add(statusStrip);
             Controls.Add(listBox);
             Controls.Add(label8);
@@ -400,11 +542,22 @@
         private ToolStripStatusLabel toolStripStatusLabel;
         private ToolStripProgressBar toolStripProgressBar;
         private Button startBut;
+        private Button stopAndSaveBut;
+        private Button cancelBut;
+        private Button reviewBut;
+        private Button revealScanBut;
+        private Button resumeBut;
+        private Button chooseOutputBut;
+        private TextBox destinationBox;
+        private Label storageLabel;
         private SaveFileDialog saveFileDialog;
-        private ComboBox compBox;
-        private Label label9;
+        private CheckBox pyramidBox;
         private Button focBut;
         private Button remBut;
-        private System.Windows.Forms.Timer timer;
+        private Label lastSavedScanLabel;
+        private TextBox lastSavedScanPath;
+        private CameraExposureFeedback exposureFeedback;
+        private Label exposureLabel;
+        private CameraExposureInput exposureInput;
     }
 }

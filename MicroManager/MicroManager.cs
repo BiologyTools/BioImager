@@ -56,25 +56,29 @@ namespace BioImager
         public static string TurretName = "";
         public static bool Initialize(string config)
         {
+            string previousDirectory = Directory.GetCurrentDirectory();
             try
             {
-                Directory.SetCurrentDirectory("C:/Program Files/Micro-Manager-2.0/");
+                string installation = MicroManagerRuntime.FindInstallation();
+                MicroManagerRuntime.ConfigureNativeLibrary(installation);
+                Directory.SetCurrentDirectory(installation);
                 java.lang.System.setProperty("force.annotation.index", "true");
-                // Set the library path (adjust the path as needed)
-                java.lang.System.setProperty("org.micromanager.corej.path", "C:/Program Files/Micro-Manager-2.0");
-                java.lang.System.setProperty("user.dir", "C:/Program Files/Micro-Manager-2.0/");
-                MMStudio.main(new string[] { });
+                java.lang.System.setProperty("org.micromanager.corej.path", installation);
+                java.lang.System.setProperty("user.dir", installation);
+                MMStudio.main(Array.Empty<string>());
                 studio = MMStudio.getInstance();
                 core = (CMMCore)studio.core();
                 Objectives.Initialize();
-                Directory.SetCurrentDirectory(Path.GetDirectoryName(Environment.ProcessPath));
                 return true;
             }
             catch (Exception e)
             {
-                // Log the exception message
                 Console.WriteLine("Error during Micro-Manager initialization: " + e.Message);
-                return false; // Return false on failure
+                return false;
+            }
+            finally
+            {
+                Directory.SetCurrentDirectory(previousDirectory);
             }
         }
 

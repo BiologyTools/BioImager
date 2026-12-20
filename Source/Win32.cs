@@ -10,6 +10,53 @@ namespace BioImager
 {
     public class Win32
     {
+        internal static void SelectInExplorer(string path)
+        {
+            string itemPath = Path.GetFullPath(path);
+            if (!File.Exists(itemPath) && !Directory.Exists(itemPath))
+                throw new FileNotFoundException("The saved acquisition is no longer at this location.", itemPath);
+
+            const uint coinitMultithreaded = 0;
+            Marshal.ThrowExceptionForHR(CoInitializeEx(0, coinitMultithreaded));
+            try
+            {
+                Marshal.ThrowExceptionForHR(SHParseDisplayName(itemPath, 0, out nint item, 0, 0));
+                try
+                {
+                    // A zero child count selects the item itself in its parent folder.
+                    int result = SHOpenFolderAndSelectItems(item, 0, 0, 0);
+                    const int explorerFailure = unchecked((int)0x80004005);
+                    if (result == explorerFailure)
+                    {
+                        // Explorer can still be closing its previous window for this folder.
+                        Thread.Sleep(1000);
+                        result = SHOpenFolderAndSelectItems(item, 0, 0, 0);
+                    }
+                    Marshal.ThrowExceptionForHR(result);
+                }
+                finally
+                {
+                    Marshal.FreeCoTaskMem(item);
+                }
+            }
+            finally
+            {
+                CoUninitialize();
+            }
+        }
+
+        [DllImport("ole32.dll", ExactSpelling = true)]
+        private static extern int CoInitializeEx(nint reserved, uint flags);
+
+        [DllImport("ole32.dll", ExactSpelling = true)]
+        private static extern void CoUninitialize();
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int SHParseDisplayName(string name, nint bindContext, out nint item, uint attributesIn, nint attributesOut);
+
+        [DllImport("shell32.dll", ExactSpelling = true)]
+        private static extern int SHOpenFolderAndSelectItems(nint item, uint childCount, nint children, uint flags);
+
         [DllImport("User32.dll")]
         public static extern short GetAsyncKeyState(System.Windows.Forms.Keys vKey);
         public const int WM_KEYDOWN = 0x100;

@@ -1,9 +1,10 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests/MicroManager.Smoke/**;Source/WinFormsDesktop/**</DefaultItemExcludes>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
     <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
@@ -339,7 +340,7 @@
       <Pack>True</Pack>
       <PackageCopyToOutput>true</PackageCopyToOutput>
     </Content>
-    <Content Include="MicroscopeConsole\MicroscopeConsole.pdb">
+    <Content Include="MicroscopeConsole\MicroscopeConsole.pdb" Condition="Exists('MicroscopeConsole\MicroscopeConsole.pdb')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Pack>True</Pack>
       <PackageCopyToOutput>true</PackageCopyToOutput>
@@ -427,22 +428,20 @@
     </Content>
   </ItemGroup>
 
-  <ItemGroup>
-    <None Include="C:\Users\Erikr\Documents\GitHub\Micro-Manager.NET\README.md">
-      <Pack>True</Pack>
-      <PackagePath>\</PackagePath>
-    </None>
-  </ItemGroup>
 	
   <ItemGroup>
-    <PackageReference Include="BioLib" Version="4.3.0" />
+    <PackageReference Include="BioLib" Version="4.3.0" Condition="'$(UseMicroManagerIkvm11)' != 'true'" />
+    <PackageReference Include="BioLib" Version="4.3.4" Condition="'$(UseMicroManagerIkvm11)' == 'true'" />
+    <!-- Allow locally built ZarrNET packages to override the version supplied by BioLib. -->
+    <PackageReference Include="ZarrNET" Version="$(ZarrNETVersion)" Condition="'$(ZarrNETVersion)' != ''" />
     <PackageReference Include="BitMiracle.LibTiff.NET" Version="2.4.660" />
     <PackageReference Include="FlaUI.Core" Version="5.0.0" />
     <PackageReference Include="FlaUI.UIA3" Version="5.0.0" />
     <PackageReference Include="GtkSharp" Version="3.24.24.95" />
     <PackageReference Include="H.InputSimulator" Version="1.5.0" />
     <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
-    <PackageReference Include="Micro-Manager.NET" Version="2.0.3.3" />
+    <PackageReference Include="Micro-Manager.NET" Version="2.0.3.3" Condition="'$(UseMicroManagerIkvm11)' != 'true'" />
+    <PackageReference Include="Micro-Manager.NET" Version="2.0.3.4" Condition="'$(UseMicroManagerIkvm11)' == 'true'" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" />
     <PackageReference Include="MouseKeyHook" Version="5.7.1" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />

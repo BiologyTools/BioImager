@@ -2,7 +2,6 @@
 using AForge.Imaging.Filters;
 using BioLib;
 using CSScripting;
-using Gtk;
 using OpenSlideGTK;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Common;
@@ -37,6 +36,7 @@ namespace BioImager
         {
             string file = im.ID.Replace("\\", "/");
             InitializeComponent();
+            InitializeTimePlayback();
             bool useGpuTiles = im.Resolutions.Count > 1;
             BioLib.SlideSourceBase.UseGPU = useGpuTiles;
             OpenSlideGTK.SlideSourceBase.useGPU = useGpuTiles;
@@ -86,7 +86,6 @@ namespace BioImager
             this.KeyDown += ImageView_KeyDown;
             this.KeyPress += ImageView_KeyPress;
             this.KeyUp += ImageView_KeyUp;
-            TimeFps = 60;
             ZFps = 60;
             CFps = 1;
             resolutions = im.Resolutions;
@@ -121,6 +120,7 @@ namespace BioImager
         public ImageView()
         {
             InitializeComponent();
+            InitializeTimePlayback();
             viewpanel.Paint += Viewpanel_Paint;
             AttachViewerInput(viewpanel);
             InitGL();
@@ -139,7 +139,6 @@ namespace BioImager
             zBar.MouseWheel += (sender, e) => ((HandledMouseEventArgs)e).Handled = true;
             tBar.MouseWheel += (sender, e) => ((HandledMouseEventArgs)e).Handled = true;
             cBar.MouseWheel += (sender, e) => ((HandledMouseEventArgs)e).Handled = true;
-            TimeFps = 60;
             ZFps = 60;
             CFps = 1;
             update = true;
@@ -149,6 +148,8 @@ namespace BioImager
         }
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (msg.Msg == 0x0100 && App.tabsView?.HandleHistoryShortcut(keyData) == true)
+                return true;
             const int WM_KEYDOWN = 0x0100;
             const int WM_KEYUP = 0x0101;
             const int WM_CHAR = 0x0102;
@@ -222,6 +223,11 @@ namespace BioImager
         {
             surface.MouseDown += pictureBox_MouseDown;
             surface.MouseMove += rgbPictureBox_MouseMove;
+            surface.MouseLeave += (_, _) =>
+            {
+                mouseStatusImage = null;
+                UpdateStatus();
+            };
             surface.MouseUp += pictureBox_MouseUp;
             surface.MouseDoubleClick += pictureBox_MouseDoubleClick;
             surface.MouseWheel += ImageView_MouseWheel;
@@ -393,6 +399,8 @@ namespace BioImager
             {
                 if (value >= 0 && value < Images.Count)
                 {
+                    if (value != field)
+                        App.tools?.FinishAnnotationGesture();
                     App.viewer = this;
                     field = value;
                     selectedIndex = field;
@@ -455,6 +463,7 @@ namespace BioImager
                 tBar.Value = targetT;
             initializingCoordinates = false;
             SelectedImage.Coordinate = new ZCT(targetZ, targetC, targetT);
+            RestartRecordedTime();
             UpdateView();
         }
         /// It returns the coordinate of the selected image
@@ -836,7 +845,7 @@ namespace BioImager
                 zTimer.Interval = (int)Math.Floor(1000 / f);
             }
         }
-        private int timefps;
+        private int timefps = 60;
         ///Setting the interval of the timer to the value of the timefps variable. */
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public int TimeFps
@@ -849,7 +858,7 @@ namespace BioImager
             {
                 timefps = value;
                 float f = value;
-                timelineTimer.Interval = (int)Math.Floor(1000 / f);
+                SetFixedTimeInterval((int)Math.Floor(1000 / f), useFixedPlayback: true);
             }
         }
         private int cfps;
@@ -873,6 +882,8 @@ namespace BioImager
         /// @return The image is being returned.
         public void InitGUI()
         {
+            if (playTimeToolStripMenu.Checked && !ReferenceEquals(timePlaybackImage, SelectedImage))
+                StopTimePlayback();
             if (SelectedImage == null)
                 return;
             ZCT coordinate = new ZCT(SelectedImage.Coordinate.Z, SelectedImage.Coordinate.C, SelectedImage.Coordinate.T);
@@ -1016,7 +1027,9 @@ namespace BioImager
                 plane += $", {cBar.Value + 1}/{cBar.Maximum + 1}";
             if (timeEnabled)
                 plane += $", {tBar.Value + 1}/{tBar.Maximum + 1}";
-            statusLabel.Text = $"{plane}, {mousePoint}{mouseColor}, {pixelFormat}, Origin: {position}, {location} {res}";
+            string cursor = ReferenceEquals(mouseStatusImage, image) && mousePoint.Length != 0
+                ? $"{mousePoint}{mouseColor}, " : string.Empty;
+            statusLabel.Text = $"{plane}, {cursor}{pixelFormat}, Origin: {position}, {location} {res}";
         }
         /// If hardware acceleration is enabled, render the frame. Otherwise, invalidate the picture
         /// box.
@@ -1600,17 +1613,20 @@ namespace BioImager
         bool drawing = false;
         public void RemoveImage(int i)
         {
+            App.tools?.FinishAnnotationGesture();
             do
             {
                 System.Threading.Thread.Sleep(50);
                 Application.DoEvents();
             } while (drawing || updating);
+            AnnotationHistory.For(Images[i]).Clear();
             Images[i].Dispose();
             Images.RemoveAt(i);
             UpdateImages();
         }
         public void RemoveImages()
         {
+            App.tools?.FinishAnnotationGesture();
             do
             {
                 Thread.Sleep(50);
@@ -1618,6 +1634,7 @@ namespace BioImager
             } while (drawing || updating);
             for (int i = 0; i < Images.Count; i++)
             {
+                AnnotationHistory.For(Images[i]).Clear();
                 Images[i].Dispose();
             }
             Images.Clear();
@@ -1740,19 +1757,9 @@ namespace BioImager
         private void playTimeToolStripMenu_Click(object sender, EventArgs e)
         {
             if (playTimeToolStripMenu.Checked)
-            {
-                //We stop
-                playTimeToolStripMenu.Checked = false;
-                stopTimeToolStripMenu.Checked = true;
-                timelineTimer.Stop();
-            }
+                StopTimePlayback();
             else
-            {
-                //We start
-                playTimeToolStripMenu.Checked = true;
-                stopTimeToolStripMenu.Checked = false;
-                timelineTimer.Start();
-            }
+                StartTimePlayback();
         }
         /// This function stops the timer and unchecks the playTimeToolStripMenu and checks the
         /// stopTimeToolStripMenu
@@ -1761,9 +1768,7 @@ namespace BioImager
         /// @param EventArgs The EventArgs class is the base class for classes containing event data.
         private void stopTimeToolStripMenu_Click(object sender, EventArgs e)
         {
-            playTimeToolStripMenu.Checked = false;
-            stopTimeToolStripMenu.Checked = true;
-            timelineTimer.Stop();
+            StopTimePlayback();
         }
         /// If the play button is checked, we stop the timer, otherwise we start the timer
         /// 
@@ -1798,6 +1803,7 @@ namespace BioImager
             cTimer.Stop();
         }
         private string mousePoint = "";
+        private BioImage? mouseStatusImage;
         private string mouseColor = "";
         /// The function is called when the user clicks on the "Play Speed" menu item
         /// 
@@ -1816,7 +1822,7 @@ namespace BioImager
                 return;
             zTimer.Interval = sp.TimePlayspeed;
             cTimer.Interval = sp.CPlayspeed;
-            timelineTimer.Interval = sp.TimePlayspeed;
+            SetFixedTimeInterval(sp.TimePlayspeed, useFixedPlayback: true);
         }
         /// The function is called when the user clicks on the "Play Speed" menu item in the "View" menu
         /// 
@@ -1835,7 +1841,7 @@ namespace BioImager
                 return;
             zTimer.Interval = sp.TimePlayspeed;
             cTimer.Interval = sp.CPlayspeed;
-            timelineTimer.Interval = sp.TimePlayspeed;
+            SetFixedTimeInterval(sp.TimePlayspeed, useFixedPlayback: true);
         }
         /// The function is called when the user clicks on the "Play Speed" menu item. It opens a dialog
         /// box that allows the user to change the speed at which the images are played
@@ -1855,7 +1861,7 @@ namespace BioImager
                 return;
             zTimer.Interval = sp.TimePlayspeed;
             cTimer.Interval = sp.CPlayspeed;
-            timelineTimer.Interval = sp.TimePlayspeed;
+            SetFixedTimeInterval(sp.TimePlayspeed, useFixedPlayback: true);
         }
         /// It creates a new RangeTool object, which is a form that allows the user to set the range of
         /// the data to be displayed. 
@@ -2098,16 +2104,7 @@ namespace BioImager
         /// @param EventArgs The EventArgs class is the base class for classes containing event data.
         private void timer_Tick(object sender, EventArgs e)
         {
-            if (playTimeToolStripMenu.Checked)
-            {
-                if (tBar.Maximum >= tBar.Value + 1)
-                    tBar.Value++;
-                else
-                {
-                    if (loopT)
-                        tBar.Value = tBar.Minimum;
-                }
-            }
+            AdvanceTimePlayback();
         }
         /// When the value of the zBar is changed, the z coordinate of the selected image is changed to
         /// the value of the zBar
@@ -2121,6 +2118,7 @@ namespace BioImager
             if (initializingCoordinates || SelectedImage == null)
                 return;
             SelectedImage.Coordinate = new ZCT(zBar.Value, SelectedImage.Coordinate.C, SelectedImage.Coordinate.T);
+            RestartRecordedTime();
             update = true;
             UpdateView();
         }
@@ -2135,6 +2133,7 @@ namespace BioImager
             if (initializingCoordinates || SelectedImage == null)
                 return;
             SelectedImage.Coordinate = new ZCT(SelectedImage.Coordinate.Z, SelectedImage.Coordinate.C, tBar.Value);
+            RestartRecordedTime();
             update = true;
             UpdateView();
         }
@@ -2150,6 +2149,7 @@ namespace BioImager
             if (initializingCoordinates || SelectedImage == null)
                 return;
             SelectedImage.Coordinate = new ZCT(SelectedImage.Coordinate.Z, cBar.Value, SelectedImage.Coordinate.T);
+            RestartRecordedTime();
             update = true;
             UpdateView();
         }
@@ -2744,47 +2744,52 @@ namespace BioImager
 
         PointD mouseD = new PointD(0, 0);
         PointD prevMove = new PointD();
-        private PointD GetStatusPoint(PointD p)
-        {
-            if (SelectedImage != null && SelectedImage.isPyramidal && Resolution != 0)
-                return new PointD(p.X / Resolution, p.Y / Resolution);
-            return p;
-        }
         private void UpdateMouseStatus(PointD p)
         {
-            if (SelectedImage == null)
-                return;
-
-            PointD displayPoint = GetStatusPoint(p);
-            PointD samplePoint = SelectedImage.isPyramidal
-                ? new PointD((p.X / Resolution) - PyramidalOrigin.X, (p.Y / Resolution) - PyramidalOrigin.Y)
-                : p;
-
-            mousePoint = "(" + (int)displayPoint.X + ", " + (int)displayPoint.Y + ")";
+            mouseStatusImage = null;
+            mousePoint = "";
             mouseColor = "";
-
-            AForge.Point s = SelectedImage.isPyramidal
-                ? new AForge.Point(
-                    Math.Max(1, SelectedImage.Resolutions[Math.Clamp(SelectedImage.Level, 0, SelectedImage.Resolutions.Count - 1)].SizeX),
-                    Math.Max(1, SelectedImage.Resolutions[Math.Clamp(SelectedImage.Level, 0, SelectedImage.Resolutions.Count - 1)].SizeY))
-                : new AForge.Point(SelectedImage.SizeX, SelectedImage.SizeY);
-            if (samplePoint.X < 0 || samplePoint.Y < 0 || samplePoint.X >= s.X || samplePoint.Y >= s.Y)
+            if (SelectedImage is not { } image)
                 return;
 
-            int zc = SelectedImage.Coordinate.Z;
-            int cc = SelectedImage.Coordinate.C;
-            int tc = SelectedImage.Coordinate.T;
-            if (SelectedImage.isPyramidal &&
-                SelectedImage.Resolutions.Count > 0 &&
-                SelectedImage.Resolutions[Math.Clamp(SelectedImage.Level, 0, SelectedImage.Resolutions.Count - 1)].PixelFormat == AForge.PixelFormat.Format16bppGrayScale)
+            PointD samplePoint;
+            int level;
+            if (ImageCursorGrid.ForDisplay(image, Resolution) is { } grid)
+            {
+                if (grid.CursorPixel(p) is not { } pixel)
+                    return;
+                samplePoint = pixel;
+                level = grid.Level;
+                mousePoint = grid.DescribePosition(pixel);
+            }
+            else if (image.Type == BioImage.ImageType.well && image.Resolutions.Count > 0)
+            {
+                // Well plates have a separate field layout. Keep their existing cursor coordinates.
+                var displayPoint = image.isPyramidal && Resolution > 0 ? new PointD(p.X / Resolution, p.Y / Resolution) : p;
+                mousePoint = $"({(int)displayPoint.X}, {(int)displayPoint.Y})";
+                mouseStatusImage = image;
+                level = image.isPyramidal ? Math.Clamp(image.Level, 0, image.Resolutions.Count - 1) : 0;
+                samplePoint = image.isPyramidal
+                    ? new PointD(displayPoint.X - PyramidalOrigin.X, displayPoint.Y - PyramidalOrigin.Y) : displayPoint;
+                var raster = image.Resolutions[level];
+                if (!(samplePoint.X >= 0 && samplePoint.X < raster.SizeX && samplePoint.Y >= 0 && samplePoint.Y < raster.SizeY))
+                    return;
+            }
+            else
+            {
+                return;
+            }
+
+            mouseStatusImage = image;
+            int sx = (int)samplePoint.X, sy = (int)samplePoint.Y;
+            ZCT coordinate = image.Coordinate;
+            int zc = coordinate.Z, cc = coordinate.C, tc = coordinate.T;
+            if (image.isPyramidal && image.Resolutions[level].PixelFormat == AForge.PixelFormat.Format16bppGrayScale)
             {
                 try
                 {
-                    int frameIndex = SelectedImage.GetFrameIndex(zc, cc, tc);
-                    int level = Math.Clamp(SelectedImage.Level, 0, SelectedImage.Resolutions.Count - 1);
-                    int sx = (int)Math.Floor(samplePoint.X);
-                    int sy = (int)Math.Floor(samplePoint.Y);
-                    byte[] raw = SelectedImage.GetTileBytesRaw(frameIndex, level, sx, sy, 1, 1, SelectedImage.Coordinate)
+                    int frameIndex = image.GetFrameIndex(zc, cc, tc);
+                    byte[] raw = image.GetTileBytesRaw(frameIndex, level, sx, sy, 1, 1, coordinate)
                         .GetAwaiter()
                         .GetResult();
                     if (raw != null && raw.Length >= 2)
@@ -2796,18 +2801,15 @@ namespace BioImager
                 }
                 catch
                 {
-                    // Fall back to the generic buffer-backed path below.
+                    // Fall back to the generic tile reader below.
                 }
             }
-            if (SelectedImage.isPyramidal)
+            if (image.isPyramidal)
             {
                 try
                 {
-                    int frameIndex = SelectedImage.GetFrameIndex(zc, cc, tc);
-                    int level = Math.Clamp(SelectedImage.Level, 0, SelectedImage.Resolutions.Count - 1);
-                    int sx = (int)Math.Floor(samplePoint.X);
-                    int sy = (int)Math.Floor(samplePoint.Y);
-                    using Bitmap rawTile = SelectedImage.GetTile(frameIndex, level, sx, sy, 1, 1, SelectedImage.Coordinate, true)
+                    int frameIndex = image.GetFrameIndex(zc, cc, tc);
+                    using Bitmap rawTile = image.GetTile(frameIndex, level, sx, sy, 1, 1, coordinate, true)
                         .GetAwaiter()
                         .GetResult();
                     if (rawTile != null)
@@ -2844,19 +2846,20 @@ namespace BioImager
                 }
                 catch
                 {
-                    // Fall back to the generic buffer-backed path below.
+                    // The view can still show the cursor coordinates while tiles load.
                 }
+                return;
             }
-            if (SelectedImage.isRGB)
+            if (image.isRGB)
             {
-                int r = (int)SelectedImage.GetValueRGB(zc, RChannel.Index, tc, (int)samplePoint.X, (int)samplePoint.Y, 0);
-                int g = (int)SelectedImage.GetValueRGB(zc, GChannel.Index, tc, (int)samplePoint.X, (int)samplePoint.Y, 1);
-                int b = (int)SelectedImage.GetValueRGB(zc, BChannel.Index, tc, (int)samplePoint.X, (int)samplePoint.Y, 2);
+                int r = (int)image.GetValueRGB(zc, RChannel.Index, tc, sx, sy, 0);
+                int g = (int)image.GetValueRGB(zc, GChannel.Index, tc, sx, sy, 1);
+                int b = (int)image.GetValueRGB(zc, BChannel.Index, tc, sx, sy, 2);
                 mouseColor = ", " + r + "," + g + "," + b;
             }
             else
             {
-                int r = (int)SelectedImage.GetValueRGB(zc, 0, tc, (int)samplePoint.X, (int)samplePoint.Y, 0);
+                int r = (int)image.GetValueRGB(zc, cc, tc, sx, sy, 0);
                 mouseColor = ", " + r;
             }
         }
@@ -3123,6 +3126,8 @@ namespace BioImager
         {
             if (SelectedImage == null)
                 return;
+            App.tools?.FinishAnnotationGesture();
+            using var edit = AnnotationHistory.Begin(SelectedImage, "delete ROIs");
             foreach (ROI item in AnnotationsRGB)
             {
                 if (item.Selected && (item.selectedPoints.Count == 0 || item.selectedPoints.Count == item.GetPointCount() || item.type == ROI.Type.Ellipse || item.type == ROI.Type.Rectangle))
@@ -3158,6 +3163,8 @@ namespace BioImager
                     TextInput input = new TextInput(item.Text);
                     if (input.ShowDialog() != DialogResult.OK)
                         return;
+                    App.tools?.FinishAnnotationGesture();
+                    using var edit = AnnotationHistory.Begin(SelectedImage, "edit ROI text");
                     item.Text = input.TextValue;
                     item.family = input.font.FontFamily.Name;
                     item.fontSize = input.font.Size;
@@ -3202,6 +3209,10 @@ namespace BioImager
         /// longer than 8 characters, we convert it to an ROI and add it to the image
         public void PasteSelection()
         {
+            if (SelectedImage == null)
+                return;
+            App.tools?.FinishAnnotationGesture();
+            using var edit = AnnotationHistory.Begin(SelectedImage, "paste ROIs");
             string[] sts = System.Windows.Forms.Clipboard.GetText().Split(BioImage.NewLine);
             foreach (string line in sts)
             {

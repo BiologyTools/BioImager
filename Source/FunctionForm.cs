@@ -697,11 +697,11 @@ namespace BioImager
             }
             if (FuncType == Function.FunctionType.TakeImage)
             {
-                Microscope.TakeImage();
+                StageTool.TakeImageShortcut((Form?)App.tabsView ?? App.imager);
             }
             if (FuncType == Function.FunctionType.TakeImageStack)
             {
-                Microscope.TakeImageStack();
+                StageTool.TakeZStackShortcut((Form?)App.tabsView ?? App.imager);
             }
             if (FuncType == Function.FunctionType.RL)
             {

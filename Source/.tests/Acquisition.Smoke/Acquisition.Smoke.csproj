@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(BioImagerRuntimeDirectory)' != ''">
+    <!-- A flat application deployment supplies the runtime assemblies directly. -->
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(BioImagerRuntimeDirectory)' == ''">
+    <ProjectReference Include="../../../BioImager.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(BioImagerRuntimeDirectory)' != ''">
+    <Reference Include="$(BioImagerRuntimeDirectory)/BioImager.dll" />
+    <Reference Include="$(BioImagerRuntimeDirectory)/BioLib.dll" />
+    <Reference Include="$(BioImagerRuntimeDirectory)/AForgeBio.dll" />
+    <Reference Include="$(BioImagerRuntimeDirectory)/BitMiracle.LibTiff.NET.dll" />
+    <Reference Include="$(BioImagerRuntimeDirectory)/NetVips.dll" />
+    <Reference Include="$(BioImagerRuntimeDirectory)/ZarrNET.dll" />
+    <Content Include="$(BioImagerRuntimeDirectory)/*.dll"
+             Exclude="$(BioImagerRuntimeDirectory)/$(AssemblyName).dll"
+             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(BioImagerRuntimeDirectory)/ikvm.properties"
+             Link="ikvm.properties" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(BioImagerRuntimeDirectory)/ikvm/**/*"
+             Link="ikvm/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(BioImagerRuntimeDirectory)/runtimes/**/*"
+             Link="runtimes/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
