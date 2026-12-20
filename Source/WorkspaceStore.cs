@@ -1,6 +1,7 @@
 #nullable enable
 
 using System.Text.Json;
+using BioLib;
 
 namespace BioImager;
 
@@ -150,7 +151,8 @@ internal sealed class WorkspaceStore : IDisposable
         }
     }
     internal static (string Path, WorkspaceSession? Session) SelectCandidate(IEnumerable<(string Path, WorkspaceSession Session)> candidates) =>
-        candidates.OrderByDescending(c => !c.Session.CleanExit && c.Session.Images.Any(i => i.DirtyAnnotations || i.DirtyPixels))
+        candidates.Where(c => c.Session.Images.Length > 0)
+            .OrderByDescending(c => !c.Session.CleanExit)
             .ThenByDescending(c => File.Exists(c.Path + ".pending"))
             .ThenByDescending(c => c.Session.SavedUtc).FirstOrDefault();
     public void Dispose() => lease.Dispose();

@@ -3,6 +3,7 @@
 using System.IO.Compression;
 using System.Text.Json;
 using AForge;
+using BioLib;
 
 namespace BioImager;
 
