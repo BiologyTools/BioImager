@@ -787,7 +787,9 @@ namespace BioImager
             StartProgress("Saving selected OME.", "Saving OME");
             try
             {
+                var revision = DocumentChanges.Current(image);
                 BioImage.SaveOME(image, saveOMEFileDialog.FileName);
+                DocumentChanges.MarkSaved(image, revision, DocumentChange.All);
             }
             catch (Exception ex)
             {
@@ -965,21 +967,29 @@ namespace BioImager
         /// @param EventArgs e
         /// 
         /// @return The ImageView object is being returned.
-        private void closeToolStripMenuItem_Click_1(object sender, EventArgs e)
+        private async void closeToolStripMenuItem_Click_1(object sender, EventArgs e)
         {
-            if (tabControl.SelectedIndex == -1)
+            if (tabClosePending || tabControl.SelectedIndex == -1)
                 return;
-            App.tools?.FinishAnnotationGesture();
-            ImageView v = (ImageView)tabControl.SelectedTab.Controls[0];
-            tabControl.TabPages.RemoveAt(tabControl.SelectedIndex);
-            v.Dispose();
-            foreach (BioImage item in v.Images)
+            tabClosePending = true;
+            try
             {
-                AnnotationHistory.For(item).Clear();
-                Images.RemoveImage(item);
-                item.Dispose();
+                App.tools?.FinishAnnotationGesture();
+                TabPage page = tabControl.SelectedTab;
+                ImageView v = (ImageView)page.Controls[0];
+                if (!await PrepareCloseDocumentsAsync(v.Images) || !tabControl.TabPages.Contains(page))
+                    return;
+                tabControl.TabPages.Remove(page);
+                v.Dispose();
+                foreach (BioImage item in v.Images)
+                {
+                    AnnotationHistory.For(item).Clear();
+                    Images.RemoveImage(item);
+                    item.Dispose();
+                }
+                GC.Collect();
             }
-            GC.Collect();
+            finally { tabClosePending = false; }
         }
 
         /// It saves all the images in the list of images
@@ -1223,7 +1233,11 @@ namespace BioImager
                 workspaceClosePending = true;
                 try
                 {
-                    if (await WorkspaceRecovery.FinishAsync(this))
+                    var openImages = Application.OpenForms.OfType<TabsView>()
+                        .SelectMany(tabs => tabs.WorkspaceViewers())
+                        .SelectMany(view => view.Viewer.Images).ToArray();
+                    if (await PrepareCloseDocumentsAsync(openImages, forExit: true) &&
+                        await WorkspaceRecovery.FinishAsync(this, discardedOnExit))
                     {
                         workspaceCloseApproved = true;
                         Close();

@@ -13,6 +13,8 @@ internal sealed class AnnotationHistory
     private static readonly ConditionalWeakTable<BioImage, AnnotationHistory> histories = new();
     private readonly List<IEdit> undo = new();
     private readonly Stack<IEdit> redo = new();
+    private readonly Dictionary<IEdit, (BioImage Image, DocumentChanges.Revision Before, DocumentChanges.Revision After)[]> revisions =
+        new(ReferenceEqualityComparer.Instance);
     private Snapshot? before;
     private BioImage? editingImage;
     private int depth;
@@ -68,11 +70,22 @@ internal sealed class AnnotationHistory
     internal void Add(IEdit edit)
     {
         foreach (var abandoned in redo)
+        {
+            revisions.Remove(abandoned);
             abandoned.Dispose();
+        }
         redo.Clear();
+        if (edit.ChangeKind != 0)
+            revisions[edit] = edit.Images.Distinct().Select(image =>
+            {
+                var previous = DocumentChanges.Current(image);
+                var current = DocumentChanges.Change(image, edit.ChangeKind);
+                return (image, previous, current);
+            }).ToArray();
         undo.Add(edit);
         while (undo.Count > Capacity || (undo.Count > 1 && undo.Sum(item => item.StorageBytes) > 1024L * 1024 * 1024))
         {
+            revisions.Remove(undo[0]);
             undo[0].Dispose();
             undo.RemoveAt(0);
         }
@@ -95,6 +108,7 @@ internal sealed class AnnotationHistory
             edit.Dispose();
         undo.Clear();
         redo.Clear();
+        revisions.Clear();
     }
 
     internal bool Undo()
@@ -107,6 +121,9 @@ internal sealed class AnnotationHistory
             Clear();
             return false;
         }
+        if (revisions.TryGetValue(edit, out var savedRevisions))
+            foreach (var (image, beforeRevision, _) in savedRevisions)
+                DocumentChanges.Restore(image, beforeRevision);
         undo.RemoveAt(undo.Count - 1);
         redo.Push(edit);
         return true;
@@ -122,6 +139,9 @@ internal sealed class AnnotationHistory
             Clear();
             return false;
         }
+        if (revisions.TryGetValue(edit, out var savedRevisions))
+            foreach (var (image, _, afterRevision) in savedRevisions)
+                DocumentChanges.Restore(image, afterRevision);
         redo.Pop();
         undo.Add(edit);
         return true;
@@ -134,6 +154,7 @@ internal sealed class AnnotationHistory
         bool Redo();
         long StorageBytes => 0;
         IReadOnlyList<BioImage> Images => Array.Empty<BioImage>();
+        DocumentChange ChangeKind => 0;
     }
 
     private sealed class CommandLock(AnnotationHistory owner) : IDisposable
@@ -162,6 +183,7 @@ internal sealed class AnnotationHistory
     private sealed record AnnotationEdit(string Description, BioImage Image, Snapshot Before, Snapshot After) : IEdit
     {
         public IReadOnlyList<BioImage> Images => [Image];
+        public DocumentChange ChangeKind => DocumentChange.Annotations;
         public bool Undo() => Restore(After, Before);
         public bool Redo() => Restore(Before, After);
         private bool Restore(Snapshot expected, Snapshot replacement)

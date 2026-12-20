@@ -74,6 +74,7 @@ internal sealed class ImageCommandHistory : IDisposable
         : AnnotationHistory.IEdit
     {
         public IReadOnlyList<BioImage> Images => [Image];
+        public DocumentChange ChangeKind => DocumentChange.All;
         public long StorageBytes => Before.Length + After.Length;
         public bool Undo() { Before.Restore(Image); ImageView.RefreshAnnotationHistory(Image, true); return true; }
         public bool Redo() { After.Restore(Image); ImageView.RefreshAnnotationHistory(Image, true); return true; }

@@ -8,9 +8,19 @@ public partial class TabsView
 {
     private bool workspaceCloseApproved;
     private bool workspaceClosePending;
+    private bool tabClosePending;
+    private readonly HashSet<BioLib.BioImage> discardedOnExit = new();
 
     private void InitializeWorkspaceUi()
     {
+        var saveChanges = new ToolStripMenuItem("Save changes…");
+        saveChanges.Click += async (_, _) =>
+        {
+            var image = Viewer?.Images.Count > 0 ? Viewer.Images[Viewer.SelectedIndex] : null;
+            if (image == null) return;
+            App.tools?.FinishAnnotationGesture();
+            await SaveChangesForCloseAsync(image);
+        };
         var saveAnnotations = new ToolStripMenuItem("Save annotations…");
         saveAnnotations.Click += async (_, _) => await SaveWorkspaceAnnotationsAsync();
         var openAnnotations = new ToolStripMenuItem("Open annotations…");
@@ -20,12 +30,32 @@ public partial class TabsView
         var restore = new ToolStripMenuItem("Restore previous session…");
         restore.Click += async (_, _) => await WorkspaceRecovery.OfferRestoreAsync(this);
         fileToolStripMenuItem.DropDownItems.Add(new ToolStripSeparator());
+        fileToolStripMenuItem.DropDownItems.Add(saveChanges);
         fileToolStripMenuItem.DropDownItems.Add(saveAnnotations);
         fileToolStripMenuItem.DropDownItems.Add(openAnnotations);
         fileToolStripMenuItem.DropDownItems.Add(checkpoint);
         fileToolStripMenuItem.DropDownItems.Add(restore);
+        DocumentChanges.Changed += UpdateDirtyTitle;
+        FormClosed += (_, _) => DocumentChanges.Changed -= UpdateDirtyTitle;
         WorkspaceRecovery.Initialize(this);
         Shown += async (_, _) => await WorkspaceRecovery.OfferRestoreAtStartupAsync(this);
+    }
+
+    private void UpdateDirtyTitle(BioLib.BioImage image)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke((System.Action)(() => UpdateDirtyTitle(image)));
+            return;
+        }
+        foreach (TabPage page in tabControl.TabPages)
+        {
+            if (page.Controls.OfType<ImageView>().FirstOrDefault() is not { } viewer ||
+                !viewer.Images.Contains(image)) continue;
+            string title = viewer.Images.Count == 1 ? Path.GetFileName(image.Filename) : page.Text.TrimEnd('*');
+            page.Text = title + (viewer.Images.Any(DocumentChanges.IsDirty) ? "*" : "");
+        }
     }
 
     private async Task SaveWorkspaceAnnotationsAsync()
@@ -44,12 +74,81 @@ public partial class TabsView
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
         {
+            var revision = DocumentChanges.Current(image);
             var archive = AnnotationArchive.Capture(image, image.SourceFile);
             await Task.Run(() => AnnotationArchive.Write(dialog.FileName, archive));
+            DocumentChanges.MarkSaved(image, revision, DocumentChange.Annotations);
         }
         catch (Exception error)
         {
             MessageBox.Show(this, error.Message, "Save annotations", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    internal async Task<bool> PrepareCloseDocumentsAsync(IEnumerable<BioLib.BioImage> images, bool forExit = false)
+    {
+        App.tools?.FinishAnnotationGesture();
+        if (forExit) discardedOnExit.Clear();
+        foreach (var image in images.Distinct().ToArray())
+        {
+            while (DocumentChanges.IsDirty(image))
+            {
+                if (IsDisposed || Disposing) { discardedOnExit.Clear(); return false; }
+                var answer = MessageBox.Show(this,
+                    $"Save changes to {image.Filename} before closing?\n\nYes: Save    No: Discard    Cancel: Keep open",
+                    "Unsaved image changes", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button1);
+                if (answer == DialogResult.Cancel) { discardedOnExit.Clear(); return false; }
+                if (answer == DialogResult.No)
+                {
+                    if (forExit) discardedOnExit.Add(image);
+                    break;
+                }
+                if (!await SaveChangesForCloseAsync(image))
+                {
+                    discardedOnExit.Clear();
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private async Task<bool> SaveChangesForCloseAsync(BioLib.BioImage image)
+    {
+        bool pixels = DocumentChanges.PixelsDirty(image);
+        string stem = Path.GetFileName(image.Filename);
+        if (stem.EndsWith(".ome.tif", StringComparison.OrdinalIgnoreCase)) stem = stem[..^8];
+        else stem = Path.GetFileNameWithoutExtension(stem);
+        if (string.IsNullOrWhiteSpace(stem)) stem = "image";
+        using var dialog = new SaveFileDialog
+        {
+            Title = pixels ? "Save changed image as OME-TIFF" : "Save changed annotations",
+            Filter = pixels ? "OME-TIFF (*.ome.tif)|*.ome.tif" :
+                "BioImager annotations (*.bgannotations)|*.bgannotations",
+            DefaultExt = pixels ? "ome.tif" : "bgannotations",
+            AddExtension = true,
+            FileName = stem + (pixels ? ".ome.tif" : ".bgannotations")
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return false;
+        var revision = DocumentChanges.Current(image);
+        try
+        {
+            if (pixels)
+                await Task.Run(() => BioLib.BioImage.SaveOME(image, dialog.FileName));
+            else
+            {
+                var archive = AnnotationArchive.Capture(image, image.SourceFile);
+                await Task.Run(() => AnnotationArchive.Write(dialog.FileName, archive));
+            }
+            DocumentChanges.MarkSaved(image, revision,
+                pixels ? DocumentChange.All : DocumentChange.Annotations);
+            return true;
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(this, error.Message, "Save changes", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
         }
     }
 

@@ -4199,13 +4199,18 @@ namespace BioImager
             }
             UpdateOverviewVisibility();
         }
-        private void removeImageToolStripMenuItem_Click(object sender, EventArgs e)
+        private async void removeImageToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            RemoveImage(SelectedIndex);
+            if (SelectedIndex < 0) return;
+            var image = Images[SelectedIndex];
+            if (!await App.tabsView.PrepareCloseDocumentsAsync([image])) return;
+            int index = Images.IndexOf(image);
+            if (index >= 0) RemoveImage(index);
         }
 
-        private void removeImagesToolStripMenuItem_Click(object sender, EventArgs e)
+        private async void removeImagesToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            if (!await App.tabsView.PrepareCloseDocumentsAsync(Images.ToArray())) return;
             RemoveImages();
         }
         #region OpenSlide

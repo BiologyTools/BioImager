@@ -41,7 +41,8 @@ internal static class WorkspaceRecovery
         await OfferRestoreAsync(owner, false);
     }
 
-    internal static async Task<bool> CheckpointAsync(TabsView owner, bool cleanExit = false, bool reportErrors = true)
+    internal static async Task<bool> CheckpointAsync(TabsView owner, bool cleanExit = false, bool reportErrors = true,
+        IReadOnlySet<BioImage>? excluded = null)
     {
         if (store == null || restoring || (closing && !cleanExit)) return false;
         await Writes.WaitAsync();
@@ -60,6 +61,7 @@ internal static class WorkspaceRecovery
                     {
                         var image = viewer.Images[index];
                         if (image == null) continue;
+                        if (excluded?.Contains(image) == true) continue;
                         if (AnnotationHistory.For(image).IsBusy) return false;
                         string source = image.SourceFile;
                         if (!AnnotationArchive.IsRemote(source) && !string.IsNullOrWhiteSpace(source))
@@ -119,12 +121,12 @@ internal static class WorkspaceRecovery
         }
     }
 
-    internal static async Task<bool> FinishAsync(TabsView owner)
+    internal static async Task<bool> FinishAsync(TabsView owner, IReadOnlySet<BioImage>? excluded = null)
     {
         if (closing) return false;
         closing = true;
         timer?.Stop();
-        bool saved = await CheckpointAsync(owner, cleanExit: true);
+        bool saved = await CheckpointAsync(owner, cleanExit: true, excluded: excluded);
         if (!saved)
         {
             closing = false;
