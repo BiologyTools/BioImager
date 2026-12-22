@@ -22,7 +22,7 @@ namespace BioImager
 
             int top = showStatus ? statusPanel.Bottom : 0;
             int bottom = showControls ? trackBarPanel.Top : ClientSize.Height;
-            bool pyramidal = SelectedIndex >= 0 && SelectedIndex < Images.Count && UsesSlideRenderer(Images[SelectedIndex]);
+            bool pyramidal = !StageCanvasMode && SelectedIndex >= 0 && SelectedIndex < Images.Count && UsesSlideRenderer(Images[SelectedIndex]);
             int width = Math.Max(0, ClientSize.Width - (pyramidal ? vScrollBar.Width : 0));
             int height = Math.Max(0, bottom - top - (pyramidal ? hScrollBar.Height : 0));
             viewpanel.Bounds = new System.Drawing.Rectangle(0, top, width, height);

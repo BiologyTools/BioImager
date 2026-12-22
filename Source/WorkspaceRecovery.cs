@@ -61,6 +61,7 @@ internal static class WorkspaceRecovery
                     {
                         var image = viewer.Images[index];
                         if (image == null) continue;
+                        if (tabs.IsSharedOpenedFile(viewer, image)) continue;
                         if (excluded?.Contains(image) == true) continue;
                         if (AnnotationHistory.For(image).IsBusy) return false;
                         string source = image.SourceFile;
@@ -233,10 +234,19 @@ internal static class WorkspaceRecovery
         var pyramid = image.PyramidalOrigin;
         var scale = viewer.Scale;
         return new(image.Coordinate.Z, image.Coordinate.C, image.Coordinate.T,
-            origin.X, origin.Y, scale.Width, scale.Height, pyramid.X, pyramid.Y, image.Resolution,
+            FiniteOr(origin.X, 0), FiniteOr(origin.Y, 0),
+            PositiveFiniteOr(scale.Width, 1), PositiveFiniteOr(scale.Height, 1),
+            FiniteOr(pyramid.X, 0), FiniteOr(pyramid.Y, 0),
+            PositiveFiniteOr(image.Resolution, 1),
             (int)viewer.Mode, false, true, true, true, (int[])image.rgbChannels.Clone(),
             image.Channels.Select(WorkspaceViewSettings.CaptureChannel).ToArray());
     }
+
+    private static double FiniteOr(double value, double fallback) =>
+        double.IsFinite(value) ? value : fallback;
+
+    private static double PositiveFiniteOr(double value, double fallback) =>
+        double.IsFinite(value) && value > 0 ? value : fallback;
 
     private static void RestoreView(ImageView viewer, BioImage image, WorkspaceView view)
     {

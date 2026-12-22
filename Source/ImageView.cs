@@ -65,8 +65,10 @@ namespace BioImager
             serie = im.series;
             gl.Dock = DockStyle.Fill;
             viewpanel.Controls.Add(gl);
+            gl.Resize += SlideViewport_Resize;
             AttachViewerInput(gl);
             InitializeOverview();
+            InitializeFileDrop();
             Dock = DockStyle.Fill;
             AddImage(im);
             UpdateRenderSurfaceMode();
@@ -124,8 +126,10 @@ namespace BioImager
             viewpanel.Paint += Viewpanel_Paint;
             AttachViewerInput(viewpanel);
             InitGL();
+            gl.Resize += SlideViewport_Resize;
             AttachViewerInput(gl);
             InitializeOverview();
+            InitializeFileDrop();
             Dock = DockStyle.Fill;
             App.viewer = this;
             InitGUI();
@@ -175,15 +179,38 @@ namespace BioImager
 
         private void ImageView_SizeChanged(object? sender, EventArgs e)
         {
-            if (SelectedImage != null)
-                if (UsesSlideRenderer(SelectedImage))
-                    SelectedImage.PyramidalSize = new AForge.Size(gl.Width, gl.Height);
-            if (centerOnNextResize && SelectedImage != null && ViewWidth > 1 && ViewHeight > 1)
+            BioImage? image = SelectedIndex >= 0 && SelectedIndex < Images.Count
+                ? Images[SelectedIndex] : null;
+            if (!StageCanvasMode && image != null && UsesSlideRenderer(image) &&
+                gl.Width > 1 && gl.Height > 1)
+                image.PyramidalSize = new AForge.Size(gl.Width, gl.Height);
+            if (centerOnNextResize && image != null && ViewWidth > 1 && ViewHeight > 1)
             {
                 centerOnNextResize = false;
-                GoToImage(SelectedIndex);
+                if (StageCanvasMode) FitStageImagesForOpening();
+                else GoToImage(SelectedIndex);
             }
             UpdateOverviewVisibility();
+        }
+
+        private bool slideViewportRefreshQueued;
+
+        private void SlideViewport_Resize(object? sender, EventArgs e)
+        {
+            if (slideViewportRefreshQueued || !IsHandleCreated || IsDisposed ||
+                !Visible || !gl.Visible || gl.Width <= 1 || gl.Height <= 1 ||
+                StageCanvasMode || App.viewer != this || Images.Count == 0 ||
+                !UsesSlideRenderer(Images[Math.Clamp(SelectedIndex, 0, Images.Count - 1)]))
+                return;
+
+            slideViewportRefreshQueued = true;
+            BeginInvoke(new System.Action(() =>
+            {
+                slideViewportRefreshQueued = false;
+                if (!IsDisposed && Visible && gl.Visible && gl.Width > 1 && gl.Height > 1 &&
+                    App.viewer == this && !StageCanvasMode)
+                    UpdateView();
+            }));
         }
 
         private void InitGL()
@@ -348,12 +375,23 @@ namespace BioImager
             }
         }
 
+        private bool pyramidalOverlayCleared;
         private void RefreshPyramidalOverlayTexture()
         {
             if (SelectedImage == null || !SelectedImage.isPyramidal || gl == null)
                 return;
             if (gl.Width <= 0 || gl.Height <= 0)
                 return;
+
+            if (Images.All(image => image.Annotations.Count == 0) && Plugin.Plugins.Count == 0)
+            {
+                if (!pyramidalOverlayCleared)
+                {
+                    gl.ClearOverlayBitmap();
+                    pyramidalOverlayCleared = true;
+                }
+                return;
+            }
 
             using System.Drawing.Bitmap overlay = new System.Drawing.Bitmap(gl.Width, gl.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(overlay))
@@ -363,6 +401,7 @@ namespace BioImager
             }
 
             gl.SetOverlayBitmap(overlay);
+            pyramidalOverlayCleared = false;
         }
 
         private void BindSlideRendererSource(BioImage image)
@@ -512,6 +551,9 @@ namespace BioImager
 
             GoToImage(Images.Count - 1);
             QueueInitialCenterAfterLayout(Images.Count - 1);
+            if (StageCanvasMode) FitStageImagesForOpening();
+            if (FindForm() is TabsView tabs)
+                tabs.RegisterOpenedImage(this, im);
         }
 
         private void QueueInitialCenterAfterLayout(int imageIndex)
@@ -523,7 +565,8 @@ namespace BioImager
                 if (IsDisposed || !centerOnNextResize || imageIndex >= Images.Count)
                     return;
                 centerOnNextResize = false;
-                GoToImage(imageIndex);
+                if (StageCanvasMode) FitStageImagesForOpening();
+                else GoToImage(imageIndex);
             }));
         }
         /// <summary>
@@ -707,7 +750,8 @@ namespace BioImager
         {
             get
             {
-                if (SelectedImage != null && !SelectedImage.isPyramidal && viewpanel != null && viewpanel.ClientSize.Width > 1)
+                if ((StageCanvasMode || SelectedImage != null && !SelectedImage.isPyramidal) &&
+                    viewpanel != null && viewpanel.ClientSize.Width > 1)
                     return viewpanel.ClientSize.Width;
                 return gl.Width;
             }
@@ -716,7 +760,8 @@ namespace BioImager
         {
             get
             {
-                if (SelectedImage != null && !SelectedImage.isPyramidal && viewpanel != null && viewpanel.ClientSize.Height > 1)
+                if ((StageCanvasMode || SelectedImage != null && !SelectedImage.isPyramidal) &&
+                    viewpanel != null && viewpanel.ClientSize.Height > 1)
                     return viewpanel.ClientSize.Height;
                 return gl.Height;
             }
@@ -961,6 +1006,14 @@ namespace BioImager
 
         private float GetSelectBoxSizeForScreenPixels(float minScreenSize)
         {
+            if (StageCanvasMode)
+            {
+                double units = stageUnitsPerPixel;
+                if (SelectedImage?.isPyramidal == true &&
+                    (SelectedImage.OpenSlideBase?.Schema ?? SelectedImage.SlideBase?.Schema) is { } schema)
+                    units *= schema.Extent.Width / StageBounds(SelectedImage).W;
+                return (float)(Math.Max(ROI.selectBoxSize, minScreenSize) * units);
+            }
             if (SelectedImage != null && SelectedImage.isPyramidal)
             {
                 float logicalSize = Math.Max(ROI.selectBoxSize, minScreenSize);
@@ -992,6 +1045,11 @@ namespace BioImager
         /// @return The return value is the value of the last expression evaluated in the method.
         public void UpdateOverlay()
         {
+            if (StageCanvasMode)
+            {
+                viewpanel.Invalidate();
+                return;
+            }
             UpdateToolSelectBoxSize();
             if (SelectedImage != null && UsesSlideRenderer(SelectedImage))
             {
@@ -1021,10 +1079,15 @@ namespace BioImager
                     : image.Resolutions.Count > 0
                         ? image.Resolutions[0].PixelFormat.ToString()
                         : "";
-            string position = image.isPyramidal
+            string position = StageCanvasMode
+                ? $"({StageViewport().X:0.##}, {StageViewport().Y:0.##})"
+                : image.isPyramidal
                 ? $"({image.PyramidalOrigin.X:0.##}, {image.PyramidalOrigin.Y:0.##})"
                 : $"({-Origin.X:0.##}, {-Origin.Y:0.##})";
-            string location = $"({image.Volume.Location.X:0.##}, {image.Volume.Location.Y:0.##})";
+            PointD displayLocation = StageCanvasMode
+                ? new PointD(StageBounds(image).X, StageBounds(image).Y)
+                : new PointD(image.Volume.Location.X, image.Volume.Location.Y);
+            string location = $"({displayLocation.X:0.##}, {displayLocation.Y:0.##})";
             string plane = $"{zBar.Value + 1}/{zBar.Maximum + 1}";
             if (Mode != ViewMode.RGBImage)
                 plane += $", {cBar.Value + 1}/{cBar.Maximum + 1}";
@@ -1038,8 +1101,24 @@ namespace BioImager
         /// box.
         /// 
         /// @return The method is returning void.
-        public void UpdateView(bool refreshImages = true)
+        public void UpdateView(bool refreshImages = true, bool panOnly = false)
         {
+            if (StageCanvasMode)
+            {
+                if (Images.Count == 0) DisposeStageCanvas();
+                UpdateStatus();
+                if (refreshImages) UpdateImages();
+                UpdateRenderSurfaceMode();
+                viewpanel.Invalidate();
+                return;
+            }
+            if (panOnly && SelectedImage != null && UsesSlideRenderer(SelectedImage))
+            {
+                UpdateStatus();
+                UpdateImages(panOnly: true);
+                overviewPanel.Invalidate();
+                return;
+            }
             UpdateStatus();
             update = true;
             UpdateToolSelectBoxSize();
@@ -1390,15 +1469,23 @@ namespace BioImager
         /// 
         /// @return A Bitmap
         private int zarrRgbRequest;
-        public async void UpdateImages(bool updatePyramidal = true)
+        public async void UpdateImages(bool updatePyramidal = true, bool panOnly = false)
         {
             if (SelectedImage == null)
                 return;
-            App.channelsTool?.RefreshHistogram();
-            UpdateRenderSurfaceMode();
+            if (StageCanvasMode)
+            {
+                UpdateStageImages();
+                return;
+            }
+            if (!panOnly)
+            {
+                App.channelsTool?.RefreshHistogram();
+                UpdateRenderSurfaceMode();
+            }
             if (UsesSlideRenderer(SelectedImage))
             {
-                InitPreview();
+                if (!panOnly) InitPreview();
                 if (!updatePyramidal || gl.Width <= 1 || gl.Height <= 1)
                     return;
                 SelectedImage.PyramidalOrigin = PyramidalOrigin;
@@ -1582,6 +1669,17 @@ namespace BioImager
 
         private void UpdateRenderSurfaceMode()
         {
+            if (StageCanvasMode)
+            {
+                if (gl.Parent == viewpanel)
+                    viewpanel.Controls.Remove(gl);
+                gl.Visible = false;
+                hScrollBar.Visible = false;
+                vScrollBar.Visible = false;
+                overviewPanel.Visible = false;
+                PerformLayout();
+                return;
+            }
             if (SelectedImage == null)
             {
                 hScrollBar.Visible = false;
@@ -1622,10 +1720,24 @@ namespace BioImager
                 System.Threading.Thread.Sleep(50);
                 Application.DoEvents();
             } while (drawing || updating);
-            AnnotationHistory.For(Images[i]).Clear();
-            Images[i].Dispose();
+            BioImage image = Images[i];
+            bool sharedFile = App.tabsView?.IsSharedOpenedFile(this, image) == true;
+            App.tabsView?.ForgetSharedOpenedFile(this, image);
+            if (!sharedFile)
+                App.tabsView?.UnregisterOpenedImage(this, image);
+            if (!sharedFile)
+            {
+                AnnotationHistory.For(image).Clear();
+                image.Dispose();
+            }
             Images.RemoveAt(i);
-            UpdateImages();
+            if (Images.Count > 0)
+            {
+                SelectedIndex = Math.Min(SelectedIndex, Images.Count - 1);
+                UpdateImages();
+            }
+            else
+                UpdateView(false);
         }
         public void RemoveImages()
         {
@@ -1637,11 +1749,19 @@ namespace BioImager
             } while (drawing || updating);
             for (int i = 0; i < Images.Count; i++)
             {
-                AnnotationHistory.For(Images[i]).Clear();
-                Images[i].Dispose();
+                BioImage image = Images[i];
+                bool sharedFile = App.tabsView?.IsSharedOpenedFile(this, image) == true;
+                App.tabsView?.ForgetSharedOpenedFile(this, image);
+                if (!sharedFile)
+                    App.tabsView?.UnregisterOpenedImage(this, image);
+                if (!sharedFile)
+                {
+                    AnnotationHistory.For(image).Clear();
+                    image.Dispose();
+                }
             }
             Images.Clear();
-            UpdateImages();
+            UpdateView(false);
         }
         Bitmap bitmap;
         /// It takes a 16-bit image, converts it to 8-bit, and then converts it to a DirectX texture
@@ -1941,6 +2061,11 @@ namespace BioImager
             const double minZoom = 0.000001;
             const double maxZoom = 1000000;
             double factor = Math.Pow(1.2, e.Delta / 120.0);
+            if (StageCanvasMode)
+            {
+                ZoomStageCanvas(cursor.X, cursor.Y, factor);
+                return;
+            }
             PointD anchor = ImageToViewSpace(cursor.X, cursor.Y);
             if (SelectedImage.isPyramidal)
             {
@@ -2269,15 +2394,18 @@ namespace BioImager
             bool bounds = showBounds;
             bool labels = showText;
             ZCT cor = GetCoordinate();
-            foreach (BioImage bi in Images)
+            IEnumerable<BioImage> overlayImages = StageCanvasMode ? StageImagesForDisplay() : Images;
+            foreach (BioImage bi in overlayImages)
             {
                 if (!IsLayerEnabled(bi.PhysicalSizeX) && !bi.isPyramidal)
                     continue;
+                if (StageCanvasMode) stageOverlayImage = bi;
+                ZCT displayed = StageCanvasMode ? bi.Coordinate : cor;
                 foreach (ROI an in bi.Annotations)
                 {
                     if (an.type == ROI.Type.Polygon || an.type == ROI.Type.Freeform || an.type == ROI.Type.Polyline)
                     {
-                        if (zBar.Value != an.coord.Z || tBar.Value != an.coord.T)
+                        if (displayed.Z != an.coord.Z || displayed.T != an.coord.T)
                             continue;
                     }
                     else if (Mode == ViewMode.RGBImage)
@@ -2289,9 +2417,11 @@ namespace BioImager
                         if (!showBROIs && an.coord.C == 2)
                             continue;
                     }
-                    else if (zBar.Value != an.coord.Z || cBar.Value != an.coord.C || tBar.Value != an.coord.T)
+                    else if (displayed.Z != an.coord.Z || displayed.C != an.coord.C || displayed.T != an.coord.T)
                         continue;
-                    float w = Math.Abs(Scale.Width);
+                    float w = StageCanvasMode
+                        ? (float)(bi.isPyramidal ? StageSchemaResolution(bi) : stageUnitsPerPixel)
+                        : Math.Abs(Scale.Width);
                     pen = new System.Drawing.Pen(new SolidBrush(System.Drawing.Color.FromArgb(an.strokeColor.R, an.strokeColor.G, an.strokeColor.B)), (float)an.strokeWidth / w);
                     red = new System.Drawing.Pen(Brushes.Red, (float)an.strokeWidth / w);
                     mag = new System.Drawing.Pen(Brushes.Magenta, (float)an.strokeWidth / w);
@@ -2306,7 +2436,7 @@ namespace BioImager
                         b = new SolidBrush(System.Drawing.Color.FromArgb(an.strokeColor.R, an.strokeColor.G, an.strokeColor.B));
                     PointF pc = new PointF((float)(an.BoundingBox.X + (an.BoundingBox.W / 2)), (float)(an.BoundingBox.Y + (an.BoundingBox.H / 2)));
                     float width = (float)ToViewSizeW(ROI.selectBoxSize / w);
-                    if (SelectedImage.isPyramidal)
+                    if (bi.isPyramidal && !StageCanvasMode)
                     {
                         width = (float)(ROI.selectBoxSize * Resolution);
                     }
@@ -2604,7 +2734,7 @@ namespace BioImager
                     {
                         g.DrawImage(Bitmaps[i], (float)r.X, (float)r.Y, (float)r.W, (float)r.H);
                     }
-                    if (i == SelectedIndex && !SelectedImage.isPyramidal)
+                    if (ReferenceEquals(im, SelectedImage) && !SelectedImage.isPyramidal)
                     {
                         rf[0] = new System.Drawing.RectangleF((float)r.X, (float)r.Y, (float)r.W, (float)r.H);
                         g.DrawRectangles(blue, rf);
@@ -2621,11 +2751,14 @@ namespace BioImager
                 }
                 blue.Dispose();
                 update = false;
-                drawing = false;
             }
             catch (Exception e)
             {
                 Console.WriteLine(e.Message);
+            }
+            finally
+            {
+                drawing = false;
             }
         }
         /// It draws the view.
@@ -2644,6 +2777,11 @@ namespace BioImager
 
         private void Viewpanel_Paint(object sender, PaintEventArgs e)
         {
+            if (StageCanvasMode)
+            {
+                DrawStageCanvas(e.Graphics);
+                return;
+            }
             if (SelectedImage == null)
                 return;
             if (UsesSlideRenderer(SelectedImage))
@@ -2747,7 +2885,7 @@ namespace BioImager
 
         PointD mouseD = new PointD(0, 0);
         PointD prevMove = new PointD();
-        private void UpdateMouseStatus(PointD p)
+        private void UpdateMouseStatus(PointD p, bool sampleColor = true)
         {
             mouseStatusImage = null;
             mousePoint = "";
@@ -2757,9 +2895,12 @@ namespace BioImager
 
             PointD samplePoint;
             int level;
-            if (ImageCursorGrid.ForDisplay(image, Resolution) is { } grid)
+            PointD cursorWorld = StageCanvasMode ? StageToImageWorld(image, p) : p;
+            double cursorResolution = StageCanvasMode && image.isPyramidal
+                ? StageSchemaResolution(image) : Resolution;
+            if (ImageCursorGrid.ForDisplay(image, cursorResolution) is { } grid)
             {
-                if (grid.CursorPixel(p) is not { } pixel)
+                if (grid.CursorPixel(cursorWorld) is not { } pixel)
                     return;
                 samplePoint = pixel;
                 level = grid.Level;
@@ -2784,6 +2925,8 @@ namespace BioImager
             }
 
             mouseStatusImage = image;
+            if (!sampleColor)
+                return;
             int sx = (int)samplePoint.X, sy = (int)samplePoint.Y;
             ZCT coordinate = image.Coordinate;
             int zc = coordinate.Z, cc = coordinate.C, tc = coordinate.T;
@@ -2876,13 +3019,27 @@ namespace BioImager
         private void rgbPictureBox_MouseMove(object sender, MouseEventArgs e)
         {
             App.viewer = this;
-            PointD p = ImageToViewSpace(e.Location.X, e.Location.Y);
-            tools.ToolMove(p, e.Button);
+            PointD stagePoint = ImageToViewSpace(e.Location.X, e.Location.Y);
+            // Measure the drag in one coordinate system before ToolMove changes the origin.
+            PointD previous = ImageToViewSpace(MouseMoveInt.X, MouseMoveInt.Y);
+            PointD p = StageCanvasMode && SelectedImage != null
+                ? StageToImageWorld(SelectedImage, stagePoint) : stagePoint;
+            tools.ToolMove(p, e.Button, new PointD(stagePoint.X - previous.X,
+                stagePoint.Y - previous.Y));
+            if (Tools.currentTool?.type == Tools.Tool.Type.pan &&
+                (e.Button.HasFlag(MouseButtons.Left) || e.Button.HasFlag(MouseButtons.Middle)))
+            {
+                stagePoint = ImageToViewSpace(e.Location.X, e.Location.Y);
+                p = StageCanvasMode && SelectedImage != null
+                    ? StageToImageWorld(SelectedImage, stagePoint) : stagePoint;
+            }
             mouseMove = p;
             MouseMoveInt = new PointD(e.X, e.Y);
             if (SelectedImage == null)
                 return;
-            UpdateMouseStatus(p);
+            bool draggingPan = Tools.currentTool?.type == Tools.Tool.Type.pan &&
+                (e.Button.HasFlag(MouseButtons.Left) || e.Button.HasFlag(MouseButtons.Middle));
+            UpdateMouseStatus(stagePoint, sampleColor: !draggingPan);
             if (e.Button == MouseButtons.XButton1 && !x1State && !Ctrl && Mode != ViewMode.RGBImage)
             {
                 if (cBar.Value < cBar.Maximum)
@@ -3008,7 +3165,9 @@ namespace BioImager
         /// @return The mouse location in the picture box.
         private void pictureBox_MouseUp(object sender, MouseEventArgs e)
         {
-            PointD p = ImageToViewSpace(e.Location.X, e.Location.Y);
+            PointD stagePoint = ImageToViewSpace(e.Location.X, e.Location.Y);
+            PointD p = StageCanvasMode && SelectedImage != null
+                ? StageToImageWorld(SelectedImage, stagePoint) : stagePoint;
             mouseUpButtons = e.Button;
             mouseDownButtons = MouseButtons.None;
             MouseUpInt = new PointD(e.X, e.Y);
@@ -3030,6 +3189,7 @@ namespace BioImager
         {
             App.viewer = this;
             MouseDownInt = new PointD(e.X, e.Y);
+            MouseMoveInt = MouseDownInt;
             mouseDownButtons = e.Button;
             mouseUpButtons = MouseButtons.None;
             PointD p = ImageToViewSpace(e.Location.X, e.Location.Y);
@@ -3041,19 +3201,38 @@ namespace BioImager
             if (SelectedImage == null)
                 return;
             tools.BringToFront();
-            int ind = 0;
-            foreach (BioImage b in Images)
+            int previousIndex = SelectedIndex;
+            if (StageCanvasMode)
             {
-                RectangleD r = new RectangleD(b.Volume.Location.X, b.Volume.Location.Y, b.Volume.Width, b.Volume.Height);
-                if (r.IntersectsWith(p))
-                {
-                    b.selected = true;
-                    SelectedIndex = ind;
-                }
-                else
-                    b.selected = false;
-                ind++;
+                BioImage? hit = StageImagesForDisplay().OrderBy(b => ReferenceEquals(b, SelectedImage) ? 1 : 0)
+                    .ThenBy(b => UsesSlideRenderer(b) ? 0 : 1)
+                    .LastOrDefault(b => StageBounds(b).IntersectsWith(p));
+                foreach (BioImage image in Images) image.selected = ReferenceEquals(image, hit);
+                if (hit != null) SelectedIndex = Images.IndexOf(hit);
             }
+            else
+            {
+                int ind = 0;
+                foreach (BioImage b in Images)
+                {
+                    RectangleD r = new RectangleD(b.Volume.Location.X, b.Volume.Location.Y,
+                        b.Volume.Width, b.Volume.Height);
+                    if (r.IntersectsWith(p))
+                    {
+                        b.selected = true;
+                        SelectedIndex = ind;
+                    }
+                    else
+                        b.selected = false;
+                    ind++;
+                }
+            }
+            if (StageCanvasMode && SelectedIndex != previousIndex)
+                UpdateView(false);
+            PointD toolPoint = StageCanvasMode && SelectedImage != null
+                ? StageToImageWorld(SelectedImage, p) : p;
+            pd = toolPoint;
+            mouseDown = toolPoint;
             if (!Ctrl && e.Button == MouseButtons.Left && Tools.currentTool.type != Tools.Tool.Type.rectSel)
             {
                 foreach (ROI item in selectedAnnotations)
@@ -3068,17 +3247,19 @@ namespace BioImager
             {
                 float width = (float)GetSelectionBoxHitSize();
                 float height = (float)GetSelectionBoxHitSize();
-                foreach (BioImage bi in Images)
+                IEnumerable<BioImage> selectableImages = StageCanvasMode
+                    ? new[] { SelectedImage } : Images;
+                foreach (BioImage bi in selectableImages)
                 {
                     foreach (ROI an in bi.Annotations)
                     {
-                        if (an.GetSelectBound(width, height).IntersectsWith(new RectangleD(p.X, p.Y, 1, 1)))
+                        if (an.GetSelectBound(width, height).IntersectsWith(new RectangleD(toolPoint.X, toolPoint.Y, 1, 1)))
                         {
                             selectedAnnotations.Add(an);
                             an.Selected = true;
                             RectangleD[] sels = an.GetSelectBoxes(Tools.selectBoxSize);
                             double hitSize = GetSelectionBoxHitSize();
-                            RectangleD r = new RectangleD(p.X - hitSize / 2, p.Y - hitSize / 2, hitSize, hitSize);
+                            RectangleD r = new RectangleD(toolPoint.X - hitSize / 2, toolPoint.Y - hitSize / 2, hitSize, hitSize);
                             for (int i = 0; i < sels.Length; i++)
                             {
                                 if (sels[i].IntersectsWith(r))
@@ -3115,9 +3296,18 @@ namespace BioImager
                 return;
             App.viewer = this;
             PointD p = ToViewSpace(e.Location.X, e.Location.Y);
-            tools.ToolDown(p, e.Button);
+            PointD toolPoint = StageCanvasMode
+                ? StageToImageWorld(SelectedImage, p) : p;
+            tools.ToolDown(toolPoint, e.Button);
             if (e.Button != MouseButtons.XButton1 && e.Button != MouseButtons.XButton2)
-                Origin = new PointD(-p.X, -p.Y);
+            {
+                if (StageCanvasMode)
+                {
+                    stageCenter = p;
+                    UpdateView(false);
+                }
+                else Origin = new PointD(-p.X, -p.Y);
+            }
         }
         /// If the user has selected a ROI, then delete it
         /// 
@@ -3314,6 +3504,8 @@ namespace BioImager
         /// @return The point in the image space that corresponds to the point in the view space.
         public PointD ImageToViewSpace(double x, double y)
         {
+            if (StageCanvasMode)
+                return StageFromScreen(x, y);
             if (SelectedImage == null)
                 return ToViewSpace(x, y);
             if (SelectedImage.isPyramidal)
@@ -3350,6 +3542,8 @@ namespace BioImager
         /// @return A PointD object.
         public PointD ToViewSpace(double x, double y)
         {
+            if (StageCanvasMode)
+                return StageFromScreen(x, y);
             if (SelectedImage != null)
                 if (SelectedImage.isPyramidal)
                 {
@@ -3367,6 +3561,13 @@ namespace BioImager
         /// @return The return value is the size of the object in pixels.
         private double ToViewSizeW(double d)
         {
+            if (StageCanvasMode)
+            {
+                if (stageOverlayImage?.isPyramidal == true &&
+                    (stageOverlayImage.OpenSlideBase?.Schema ?? stageOverlayImage.SlideBase?.Schema) is { } schema)
+                    d *= StageBounds(stageOverlayImage).W / schema.Extent.Width;
+                return d / stageUnitsPerPixel;
+            }
             if (SelectedImage != null)
                 if (SelectedImage.isPyramidal)
                 {
@@ -3382,6 +3583,13 @@ namespace BioImager
         /// @return The return value is the size of the object in pixels.
         public double ToViewSizeH(double d)
         {
+            if (StageCanvasMode)
+            {
+                if (stageOverlayImage?.isPyramidal == true &&
+                    (stageOverlayImage.OpenSlideBase?.Schema ?? stageOverlayImage.SlideBase?.Schema) is { } schema)
+                    d *= StageBounds(stageOverlayImage).H / schema.Extent.Height;
+                return d / stageUnitsPerPixel;
+            }
             if (SelectedImage != null)
                 if (SelectedImage.isPyramidal)
                 {
@@ -3418,6 +3626,15 @@ namespace BioImager
         /// @return A PointD object.
         public PointD ToScreenSpace(double x, double y)
         {
+            if (StageCanvasMode)
+            {
+                if (stageOverlayImage != null)
+                {
+                    PointD stage = ImageToStageWorld(stageOverlayImage, new PointD(x, y));
+                    return StageToScreen(stage.X, stage.Y);
+                }
+                return StageToScreen(x, y);
+            }
             if (SelectedImage != null && SelectedImage.isPyramidal)
             {
                 return new PointD((x - PyramidalOrigin.X) / Resolution, (y - PyramidalOrigin.Y) / Resolution);
@@ -3510,6 +3727,7 @@ namespace BioImager
         /// @return The return value is a float.
         public float ToScreenScaleW(double x)
         {
+            if (StageCanvasMode) return (float)(x / stageUnitsPerPixel);
             return (float)(x * PxWmicron);
         }
         /// > Convert a value in microns to a value in pixels
@@ -3519,6 +3737,7 @@ namespace BioImager
         /// @return The return value is a float.
         public float ToScreenScaleH(double y)
         {
+            if (StageCanvasMode) return (float)(y / stageUnitsPerPixel);
             return (float)(y * PxHmicron);
         }
         /// > Convert a point in the world coordinate system to a point in the screen coordinate system
@@ -3542,6 +3761,11 @@ namespace BioImager
         /// @return A RectangleF object.
         public RectangleD ToScreenRect(double x, double y, double w, double h)
         {
+            if (StageCanvasMode)
+            {
+                PointD topLeft = ToScreenSpace(x, y);
+                return new RectangleD(topLeft.X, topLeft.Y, ToViewSizeW(w), ToViewSizeH(h));
+            }
             if (SelectedImage == null)
             {
                 PointD pf;
@@ -3676,6 +3900,25 @@ namespace BioImager
                 PasteSelection();
                 return;
             }
+            if (StageCanvasMode)
+            {
+                double step = 20 * stageUnitsPerPixel;
+                if (e.KeyCode is Keys.Subtract or Keys.NumPad7)
+                    ZoomStageCanvas(ViewWidth / 2, ViewHeight / 2, 1 / 1.2);
+                else if (e.KeyCode is Keys.Add or Keys.NumPad9)
+                    ZoomStageCanvas(ViewWidth / 2, ViewHeight / 2, 1.2);
+                else if (e.KeyCode is Keys.W or Keys.NumPad8)
+                    PanStageCanvas(new PointD(0, step));
+                else if (e.KeyCode is Keys.S or Keys.NumPad2)
+                    PanStageCanvas(new PointD(0, -step));
+                else if (e.KeyCode is Keys.A or Keys.NumPad4)
+                    PanStageCanvas(new PointD(step, 0));
+                else if (e.KeyCode is Keys.D or Keys.NumPad6)
+                    PanStageCanvas(new PointD(-step, 0));
+                else
+                    return;
+                return;
+            }
             if (e.KeyCode == Keys.Subtract || e.KeyCode == Keys.NumPad7)
             {
                 if (SelectedImage.isPyramidal)
@@ -3789,6 +4032,11 @@ namespace BioImager
             if (SelectedIndex != i)
                 SelectedIndex = i;
             BioImage image = Images[i];
+            if (StageCanvasMode)
+            {
+                FitStageImage(image);
+                return;
+            }
             int viewportWidth = GetEffectiveViewWidth();
             int viewportHeight = GetEffectiveViewHeight();
             if (UsesSlideRenderer(image))
@@ -3973,6 +4221,7 @@ namespace BioImager
         }
         public new void Dispose()
         {
+            DisposeStageCanvas();
             foreach (var bitmap in Bitmaps)
                 bitmap?.Dispose();
             Bitmaps.Clear();
@@ -4206,14 +4455,17 @@ namespace BioImager
         {
             if (SelectedIndex < 0) return;
             var image = Images[SelectedIndex];
-            if (!await App.tabsView.PrepareCloseDocumentsAsync([image])) return;
+            if (App.tabsView?.IsSharedOpenedFile(this, image) != true &&
+                !await App.tabsView.PrepareCloseDocumentsAsync([image])) return;
             int index = Images.IndexOf(image);
             if (index >= 0) RemoveImage(index);
         }
 
         private async void removeImagesToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            if (!await App.tabsView.PrepareCloseDocumentsAsync(Images.ToArray())) return;
+            var ownedImages = Images.Where(image =>
+                App.tabsView?.IsSharedOpenedFile(this, image) != true).ToArray();
+            if (!await App.tabsView.PrepareCloseDocumentsAsync(ownedImages)) return;
             RemoveImages();
         }
         #region OpenSlide

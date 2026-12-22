@@ -648,7 +648,7 @@ namespace BioImager
                 FinishAnnotationGesture();
         }
 
-        public void ToolMove(PointD e, MouseButtons buts)
+        public void ToolMove(PointD e, MouseButtons buts, PointD panDelta)
         {
             if (App.viewer == null)
                 return;
@@ -658,23 +658,25 @@ namespace BioImager
             PointD roiPoint = GetAnnotationPoint(e);
             if (Tools.currentTool.type == Tools.Tool.Type.pan && (buts.HasFlag(MouseButtons.Left) || buts.HasFlag(MouseButtons.Middle)))
             {
-                if (ImageView.SelectedImage.isPyramidal)
+                if (panDelta.X == 0 && panDelta.Y == 0)
+                    return;
+                if (App.viewer.StageCanvasMode)
                 {
-                    if (App.viewer.MouseMoveInt.X != 0 || App.viewer.MouseMoveInt.Y != 0)
-                    {
-                        App.viewer.PyramidalOrigin = new PointD(
-                            App.viewer.PyramidalOrigin.X + (ImageView.mouseDown.X - e.X),
-                            App.viewer.PyramidalOrigin.Y + (ImageView.mouseDown.Y - e.Y));
-                        App.viewer.UpdateImages();
-                    }
+                    App.viewer.PanStageCanvas(panDelta);
+                }
+                else if (ImageView.SelectedImage.isPyramidal)
+                {
+                    App.viewer.PyramidalOrigin = new PointD(
+                        App.viewer.PyramidalOrigin.X - panDelta.X,
+                        App.viewer.PyramidalOrigin.Y - panDelta.Y);
+                    App.viewer.UpdateView(panOnly: true);
                 }
                 else
                 {
-                    PointD pf = new PointD(e.X - ImageView.mouseDown.X, e.Y - ImageView.mouseDown.Y);
-                    App.viewer.Origin = new PointD(App.viewer.Origin.X + pf.X, App.viewer.Origin.Y + pf.Y);
-                    App.viewer.UpdateView(false);
+                    App.viewer.Origin = new PointD(
+                        App.viewer.Origin.X + panDelta.X,
+                        App.viewer.Origin.Y + panDelta.Y);
                 }
-                App.viewer.UpdateStatus();
                 return;
             }
             

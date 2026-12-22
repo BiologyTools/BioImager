@@ -23,6 +23,8 @@ namespace BioImager
         public Filter filters = null;
         public ImageView viewer;
         private TabPage? captureViewerTab;
+        private readonly HashSet<BioImage> openedFilesInViewer = new();
+        private bool centerSharedViewerOnSelection;
         public static System.Drawing.Graphics graphics = null;
         /* Returning the ImageView object that is currently selected in the tabControl. */
         public ImageView Viewer
@@ -145,6 +147,18 @@ namespace BioImager
                         return;
                     AddTabCore(b);
                     AddAssociatedImageTabs(b);
+                    if (captureViewerTab?.Controls.Count > 0 &&
+                        captureViewerTab.Controls[0] is ImageView shared)
+                    {
+                        int index = shared.Images.IndexOf(b);
+                        if (index >= 0 && shared.SelectedIndex != index)
+                        {
+                            shared.SelectedIndex = index;
+                            centerSharedViewerOnSelection = true;
+                            App.viewer = Viewer;
+                            Viewer.SelectedIndex = Math.Min(Viewer.SelectedIndex, Math.Max(0, Viewer.Images.Count - 1));
+                        }
+                    }
                 });
         }
         /// <summary>Add an acquired image to the persistent Viewer tab rather than creating an image tab.</summary>
@@ -157,20 +171,91 @@ namespace BioImager
                 Invoke((MethodInvoker)(() => AddCapturedImage(image)));
                 return;
             }
-            if (captureViewerTab == null || !tabControl.TabPages.Contains(captureViewerTab))
-            {
-                captureViewerTab = new TabPage("Viewer");
-                var captureViewer = new ImageView { ShowStage = true, Dock = DockStyle.Fill };
-                captureViewerTab.Controls.Add(captureViewer);
-                tabControl.TabPages.Insert(0, captureViewerTab);
-            }
-            var target = (ImageView)captureViewerTab.Controls[0];
+            var target = EnsureSharedViewer();
             if (!target.Images.Contains(image))
                 target.AddImage(image);
             Images.AddImage(image);
             tabControl.SelectedTab = captureViewerTab;
             App.viewer = target;
             target.SelectedIndex = target.Images.IndexOf(image);
+        }
+        private ImageView EnsureSharedViewer()
+        {
+            if (captureViewerTab == null || !tabControl.TabPages.Contains(captureViewerTab))
+            {
+                captureViewerTab = new TabPage("Viewer");
+                var viewer = new ImageView { ShowStage = true, StageCanvasMode = true, Dock = DockStyle.Fill };
+                captureViewerTab.Controls.Add(viewer);
+                tabControl.TabPages.Insert(0, captureViewerTab);
+            }
+            return (ImageView)captureViewerTab.Controls[0];
+        }
+        private void AddOpenedFileToViewer(BioImage image)
+        {
+            var target = EnsureSharedViewer();
+            openedFilesInViewer.Add(image);
+            if (!target.Images.Contains(image))
+                target.AddImage(image);
+            else
+                target.SelectedIndex = target.Images.IndexOf(image);
+            centerSharedViewerOnSelection = true;
+        }
+
+        internal void RegisterOpenedImage(ImageView owner, BioImage image)
+        {
+            foreach (TabPage page in tabControl.TabPages)
+            {
+                if (ReferenceEquals(page, captureViewerTab) ||
+                    page.Controls.Count == 0 || !ReferenceEquals(page.Controls[0], owner))
+                    continue;
+                AddOpenedFileToViewer(image);
+                App.viewer = owner;
+                owner.SelectedIndex = owner.Images.IndexOf(image);
+                return;
+            }
+        }
+
+        private void RemoveOpenedFileFromViewer(BioImage image)
+        {
+            if (!openedFilesInViewer.Remove(image) || captureViewerTab?.Controls.Count != 1 ||
+                captureViewerTab.Controls[0] is not ImageView target)
+                return;
+            int index = target.Images.IndexOf(image);
+            if (index < 0)
+                return;
+            BioImage? selected = target.SelectedIndex < target.Images.Count
+                ? target.Images[target.SelectedIndex] : null;
+            target.Images.RemoveAt(index); // The named file tab owns the image.
+            if (target.Images.Count > 0)
+            {
+                int selectedIndex = selected != null && !ReferenceEquals(selected, image)
+                    ? target.Images.IndexOf(selected) : -1;
+                target.SelectedIndex = selectedIndex >= 0 ? selectedIndex :
+                    Math.Min(index, target.Images.Count - 1);
+            }
+            else
+                App.viewer = target;
+            target.UpdateView();
+        }
+
+        internal bool IsSharedOpenedFile(ImageView viewer, BioImage image) =>
+            openedFilesInViewer.Contains(image) &&
+            ReferenceEquals(captureViewerTab?.Controls.Count > 0 ? captureViewerTab.Controls[0] : null, viewer);
+
+        internal void ForgetSharedOpenedFile(ImageView viewer, BioImage image)
+        {
+            if (IsSharedOpenedFile(viewer, image))
+                openedFilesInViewer.Remove(image);
+        }
+
+        internal void UnregisterOpenedImage(ImageView owner, BioImage image)
+        {
+            if (!openedFilesInViewer.Contains(image) || IsSharedOpenedFile(owner, image))
+                return;
+            RemoveOpenedFileFromViewer(image);
+            App.viewer = owner;
+            if (owner.Images.Count > 0)
+                owner.SelectedIndex = Math.Min(owner.SelectedIndex, owner.Images.Count - 1);
         }
         public void RemoveTab(BioImage b)
         {
@@ -218,7 +303,7 @@ namespace BioImager
             }
             return false;
         }
-        private void AddTabCore(BioImage b)
+        private void AddTabCore(BioImage b, bool includeInStageViewer = true)
         {
             if (b == null)
                 return;
@@ -230,6 +315,8 @@ namespace BioImager
             v.Dock = DockStyle.Fill;
             t.Controls.Add(v);
             tabControl.TabPages.Add(t);
+            if (includeInStageViewer)
+                RegisterOpenedImage(v, b);
             tabControl.SelectedIndex = tabControl.TabCount - 1;
             ResizeView();
         }
@@ -297,14 +384,14 @@ namespace BioImager
 
                 BioImage associated = CreateAssociatedImageTab(source, name, entry.Value);
                 if (associated != null && !HasTab(associated))
-                    AddTabCore(associated);
+                    AddTabCore(associated, includeInStageViewer: false);
             }
         }
         private void Init()
         {
             TabPage t = new TabPage("Viewer");
             captureViewerTab = t;
-            ImageView v = new ImageView();
+            ImageView v = new ImageView { StageCanvasMode = true };
             v.ShowStage = true;
             v.Dock = DockStyle.Fill;
             t.Controls.Add(v);
@@ -983,7 +1070,29 @@ namespace BioImager
                 rGBToolStripMenuItem.Checked = false;
             //We update the active Viewer.
             App.viewer = Viewer;
-            Viewer.SelectedIndex = 0;
+            Viewer.SelectedIndex = Math.Min(Viewer.SelectedIndex, Math.Max(0, Viewer.Images.Count - 1));
+            if (ReferenceEquals(tabControl.SelectedTab, captureViewerTab) &&
+                centerSharedViewerOnSelection && Viewer.Images.Count > 0)
+            {
+                centerSharedViewerOnSelection = false;
+                Viewer.FitStageImagesForOpening();
+            }
+            else if (openedFilesInViewer.Any(Viewer.Images.Contains))
+            {
+                ImageView selectedViewer = Viewer;
+                if (selectedViewer.StageCanvasMode)
+                    selectedViewer.UpdateView();
+                else
+                {
+                    // Tab selection precedes the final layout of the newly visible GL control.
+                    // Request its tiles again once the viewport has its actual size.
+                    BeginInvoke((MethodInvoker)(() =>
+                    {
+                        if (!selectedViewer.IsDisposed && ReferenceEquals(Viewer, selectedViewer))
+                            selectedViewer.UpdateView();
+                    }));
+                }
+            }
             UpdateHistoryMenu();
         }
 
@@ -1004,11 +1113,23 @@ namespace BioImager
                 App.tools?.FinishAnnotationGesture();
                 TabPage page = tabControl.SelectedTab;
                 ImageView v = (ImageView)page.Controls[0];
-                if (!await PrepareCloseDocumentsAsync(v.Images) || !tabControl.TabPages.Contains(page))
+                bool closingCaptureViewer = ReferenceEquals(page, captureViewerTab);
+                var ownedImages = v.Images.Where(image =>
+                    !(closingCaptureViewer && openedFilesInViewer.Contains(image))).ToArray();
+                if (!await PrepareCloseDocumentsAsync(ownedImages) || !tabControl.TabPages.Contains(page))
                     return;
+                if (closingCaptureViewer)
+                {
+                    openedFilesInViewer.Clear();
+                    centerSharedViewerOnSelection = false;
+                    captureViewerTab = null;
+                }
+                else
+                    foreach (BioImage image in v.Images.ToArray())
+                        RemoveOpenedFileFromViewer(image);
                 tabControl.TabPages.Remove(page);
                 v.Dispose();
-                foreach (BioImage item in v.Images)
+                foreach (BioImage item in ownedImages)
                 {
                     AnnotationHistory.For(item).Clear();
                     Images.RemoveImage(item);

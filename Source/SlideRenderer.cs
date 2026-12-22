@@ -56,10 +56,23 @@ namespace BioImager
         public void SetSource(SlideBase source)
         {
             if (IsSource(source)) return;
+            NormalizeSlideSchemaOrigin(source.Schema);
             _slideBase = source;
             _openSlideBase = null;
             _useOpenSlide = false;
             ClearCache();
+        }
+
+        internal static void NormalizeSlideSchemaOrigin(ITileSchema schema)
+        {
+            if (schema is TileSchema tileSchema && tileSchema.YAxis == YAxis.OSM &&
+                tileSchema.OriginY == -tileSchema.Extent.MaxY &&
+                tileSchema.OriginY != tileSchema.Extent.MaxY)
+            {
+                // BioLib's translated slide schema can invert the OSM origin while
+                // retaining a negative Y extent. That addresses rows beyond the image.
+                tileSchema.OriginY = tileSchema.Extent.MaxY;
+            }
         }
 
         public bool IsSource(OpenSlideBase source)
@@ -254,8 +267,15 @@ namespace BioImager
                     }
                     else
                     {
+                        // OpenSlideBase.GetTileAsync wraps a synchronous native read.
+                        // Run it off the UI thread so dragging does not wait for disk I/O.
+                        // Serialize reads for this source because its tile cache is shared.
                         data = openSource != null
-                            ? await openSource.GetTileAsync(tileInfo).WaitAsync(cts.Token)
+                            ? await Task.Run(() =>
+                            {
+                                lock (openSource)
+                                    return openSource.GetTile(tileInfo);
+                            }, cts.Token).WaitAsync(cts.Token)
                             : await slideSource.GetTileAsync(tileInfo, coordinate).WaitAsync(cts.Token);
                         if (data != null && rgbSelection != null &&
                             data.Length == schema.GetTileWidth(level) * schema.GetTileHeight(level) * 4)

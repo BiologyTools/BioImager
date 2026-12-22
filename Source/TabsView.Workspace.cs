@@ -53,7 +53,8 @@ public partial class TabsView
         {
             if (page.Controls.OfType<ImageView>().FirstOrDefault() is not { } viewer ||
                 !viewer.Images.Contains(image)) continue;
-            string title = viewer.Images.Count == 1 ? Path.GetFileName(image.Filename) : page.Text.TrimEnd('*');
+            string title = ReferenceEquals(page, captureViewerTab) ? "Viewer" :
+                viewer.Images.Count == 1 ? Path.GetFileName(image.Filename) : page.Text.TrimEnd('*');
             page.Text = title + (viewer.Images.Any(DocumentChanges.IsDirty) ? "*" : "");
         }
     }

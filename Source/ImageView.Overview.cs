@@ -65,7 +65,7 @@ namespace BioImager
         {
             if (overviewPanel.IsDisposed)
                 return;
-            overviewPanel.Visible = ShowOverview && overviewImage != null &&
+            overviewPanel.Visible = !StageCanvasMode && ShowOverview && overviewImage != null &&
                 overviewSource == OverviewSelectedImage;
             if (overviewPanel.Visible)
                 overviewPanel.BringToFront();
@@ -132,10 +132,14 @@ namespace BioImager
                         return;
                     using Drawing.Bitmap slidePreview = await Task.Run(() => SlideOverviewBuilder.Build(width, height,
                         levelInfo.Value.TileWidth, levelInfo.Value.TileHeight,
-                        (column, row) => slide.GetTile(new BruTile.TileInfo
+                        (column, row) =>
                         {
-                            Index = new BruTile.TileIndex(column, row, levelInfo.Key)
-                        })));
+                            lock (slide)
+                                return slide.GetTile(new BruTile.TileInfo
+                                {
+                                    Index = new BruTile.TileIndex(column, row, levelInfo.Key)
+                                });
+                        }));
                     if (version == previewVersion && !IsDisposed && !Disposing && image == OverviewSelectedImage)
                         SetOverviewPreview(slidePreview, image);
                     return;

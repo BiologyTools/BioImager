@@ -12,7 +12,7 @@ namespace BioImager
 
         private void UpdateScrollBars()
         {
-            if (updatingScrollBars || hScrollBar == null || vScrollBar == null || viewpanel == null)
+            if (StageCanvasMode || updatingScrollBars || hScrollBar == null || vScrollBar == null || viewpanel == null)
                 return;
             BioImage image = OverviewSelectedImage;
             if (image == null || !image.isPyramidal || image.Resolution <= 0 ||
