@@ -147,22 +147,24 @@ namespace BioImager
 
         private BioImage[] StageImagesForDisplay()
         {
+            BioImage[] visible = Images.Where(IsLayerEnabled).ToArray();
+            if (visible.Length == 0) return visible;
             // Files without stage coordinates share the default (0, 0). Drawing all
             // of them there makes their rectangles overlap and look like missing tiles.
-            BioImage? selected = SelectedImage;
-            if (selected != null)
+            BioImage? selected = OverviewSelectedImage;
+            if (selected != null && visible.Contains(selected))
             {
                 PointD selectedOrigin = StageOrigin(selected);
                 if (!HasStagePosition(selectedOrigin.X, selectedOrigin.Y))
                     return new[] { selected };
             }
 
-            BioImage[] positioned = Images.Where(image =>
+            BioImage[] positioned = visible.Where(image =>
             {
                 PointD origin = StageOrigin(image);
                 return HasStagePosition(origin.X, origin.Y);
             }).ToArray();
-            return positioned.Length > 0 ? positioned : Images.Take(1).ToArray();
+            return positioned.Length > 0 ? positioned : visible.Take(1).ToArray();
         }
 
         private PointD StageToImageWorld(BioImage image, PointD stage)
@@ -317,6 +319,7 @@ namespace BioImager
                 stagePlaneOrigins.Remove(image);
             foreach (BioImage image in Images)
             {
+                if (!IsLayerEnabled(image)) continue;
                 var coordinate = image.Coordinate;
                 if (CanRenderWholeCzi(image))
                 {

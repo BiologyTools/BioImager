@@ -66,7 +66,8 @@ namespace BioImager
             if (overviewPanel.IsDisposed)
                 return;
             overviewPanel.Visible = !StageCanvasMode && ShowOverview && overviewImage != null &&
-                overviewSource == OverviewSelectedImage;
+                overviewSource == OverviewSelectedImage &&
+                IsLayerEnabled(overviewSource);
             if (overviewPanel.Visible)
                 overviewPanel.BringToFront();
         }

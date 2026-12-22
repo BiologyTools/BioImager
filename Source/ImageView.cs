@@ -285,43 +285,51 @@ namespace BioImager
         }
 
         public List<Layer> Layers = new List<Layer>();
-        private Layers layersTool = new Layers();
+        private Layers? layersTool;
+        private static double LayerResolution(BioImage image) =>
+            image.isPyramidal && image.Resolutions.Count > 0
+                ? image.Resolutions[0].PhysicalSizeX
+                : image.PhysicalSizeX;
+
+        private bool IsLayerEnabled(BioImage image) => IsLayerEnabled(LayerResolution(image));
+
         private bool IsLayerEnabled(double d)
         {
             foreach (Layer item in Layers)
             {
-                if (d == item.Resolution && item.Enabled)
-                    return true;
+                if (d == item.Resolution)
+                    return item.Enabled;
             }
-            return false;
+            return true;
         }
         List<System.Drawing.Bitmap> Bitmaps = new List<System.Drawing.Bitmap>();
         List<Resolution> resolutions = new List<Resolution>();
         public static List<ROI> selectedAnnotations = new List<ROI>();
-        private static int selectedIndex = 0;
         public static BioImage SelectedImage
         {
             get
             {
-                if (App.viewer != null)
-                {
-                    if (App.viewer.Images.Count > 0)
-                        return App.viewer.Images[selectedIndex];
-                    else
-                        return null;
-                }
-                else
+                ImageView? viewer = App.viewer;
+                if (viewer == null || viewer.IsDisposed)
                     return null;
+                int index = viewer.SelectedIndex;
+                return (uint)index < (uint)viewer.Images.Count ? viewer.Images[index] : null;
             }
             set
             {
-                if (App.viewer != null)
+                ImageView? viewer = App.viewer;
+                if (viewer == null || viewer.IsDisposed)
+                    return;
+                if (viewer.Images.Count == 0)
                 {
-                    if (App.viewer.Images.Count > 0)
-                        App.viewer.Images[selectedIndex] = value;
-                    else
-                        App.viewer.AddImage(value);
+                    if (value != null)
+                        viewer.AddImage(value);
+                    return;
                 }
+                int index = Math.Clamp(viewer.SelectedIndex, 0, viewer.Images.Count - 1);
+                viewer.Images[index] = value;
+                if (viewer.SelectedIndex != index)
+                    viewer.SelectedIndex = index;
             }
         }
         public static Bitmap SelectedBuffer
@@ -383,7 +391,8 @@ namespace BioImager
             if (gl.Width <= 0 || gl.Height <= 0)
                 return;
 
-            if (Images.All(image => image.Annotations.Count == 0) && Plugin.Plugins.Count == 0)
+            if (!IsLayerEnabled(SelectedImage) ||
+                Images.All(image => image.Annotations.Count == 0) && Plugin.Plugins.Count == 0)
             {
                 if (!pyramidalOverlayCleared)
                 {
@@ -442,7 +451,6 @@ namespace BioImager
                         App.tools?.FinishAnnotationGesture();
                     App.viewer = this;
                     field = value;
-                    selectedIndex = field;
                     InitGUI();
                     if (UsesSlideRenderer(Images[field]))
                         BindSlideRendererSource(Images[field]);
@@ -527,13 +535,14 @@ namespace BioImager
             SelectedIndex = Images.Count - 1;
             centerOnNextResize = true;
             bool c = false;
+            double layerResolution = LayerResolution(im);
             foreach (var item in Layers)
             {
-                if (item.Resolution == im.PhysicalSizeX)
+                if (item.Resolution == layerResolution)
                     c = true;
             }
             if (!c)
-                Layers.Add(new Layer(im.PhysicalSizeX));
+                Layers.Add(new Layer(layerResolution));
             if (im.isPyramidal)
             {
                 hScrollBar.Visible = true;
@@ -1174,7 +1183,7 @@ namespace BioImager
                     RectangleF rec = new RectangleF((float)Images[x].Volume.Location.X, (float)Images[x].Volume.Location.Y, (float)Images[x].Volume.Width, (float)Images[x].Volume.Height);
                     //if (rge.IntersectsWith(rec))
                     sk.RenderTarget2D.DrawBitmap(dBitmaps[x], ToSKRect(r.X, r.Y, r.Width, r.Height), 1.0f, SharpDX.Direct2D1.BitmapInterpolationMode.Linear);
-                    if (x == selectedIndex)
+                    if (x == SelectedIndex)
                         sk.RenderTarget2D.DrawRectangle(ToSKRect(r.X, r.Y, r.Width, r.Height), blue);
                 }
                 bool bounds = showBounds;
@@ -1485,6 +1494,13 @@ namespace BioImager
             }
             if (UsesSlideRenderer(SelectedImage))
             {
+                if (!IsLayerEnabled(SelectedImage))
+                {
+                    gl.SetTilesToRender(Array.Empty<TileRenderInfo>());
+                    gl.RequestRedraw();
+                    UpdateOverviewVisibility();
+                    return;
+                }
                 if (!panOnly) InitPreview();
                 if (!updatePyramidal || gl.Width <= 1 || gl.Height <= 1)
                     return;
@@ -2397,7 +2413,7 @@ namespace BioImager
             IEnumerable<BioImage> overlayImages = StageCanvasMode ? StageImagesForDisplay() : Images;
             foreach (BioImage bi in overlayImages)
             {
-                if (!IsLayerEnabled(bi.PhysicalSizeX) && !bi.isPyramidal)
+                if (!IsLayerEnabled(bi))
                     continue;
                 if (StageCanvasMode) stageOverlayImage = bi;
                 ZCT displayed = StageCanvasMode ? bi.Coordinate : cor;
@@ -2712,10 +2728,10 @@ namespace BioImager
                     return;
                 System.Drawing.RectangleF[] rf = new System.Drawing.RectangleF[1];
                 System.Drawing.Pen blue = new System.Drawing.Pen(Brushes.Blue, 1 / Scale.Width);
-                int i = 0;
-                foreach (BioImage im in Images)
+                for (int i = 0; i < Images.Count && i < Bitmaps.Count; i++)
                 {
-                    if (!IsLayerEnabled(im.PhysicalSizeX) && !im.isPyramidal)
+                    BioImage im = Images[i];
+                    if (!IsLayerEnabled(im))
                         continue;
                     RectangleD r = ToScreenRect(im.Volume.Location.X, im.Volume.Location.Y, im.Volume.Width, im.Volume.Height);
                     double w = ToViewW(ViewWidth);
@@ -2739,7 +2755,6 @@ namespace BioImager
                         rf[0] = new System.Drawing.RectangleF((float)r.X, (float)r.Y, (float)r.W, (float)r.H);
                         g.DrawRectangles(blue, rf);
                     }
-                    i++;
                 }
                 if (ShowStage)
                 {
@@ -4414,9 +4429,10 @@ namespace BioImager
         }
         private void layersToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            if (layersTool == null)
-                layersTool = new Layers();
+            if (layersTool == null || layersTool.IsDisposed)
+                layersTool = new Layers(this);
             layersTool.Show();
+            layersTool.BringToFront();
         }
         /// If the image is pyramidal, update the image and update the view
         /// 

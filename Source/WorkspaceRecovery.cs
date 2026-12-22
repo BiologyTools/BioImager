@@ -2,7 +2,12 @@
 
 using AForge;
 using BioLib;
+using BitMiracle.LibTiff.Classic;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using DrawingImageFormat = System.Drawing.Imaging.ImageFormat;
+using DrawingImageLockMode = System.Drawing.Imaging.ImageLockMode;
+using DrawingPixelFormat = System.Drawing.Imaging.PixelFormat;
 
 namespace BioImager;
 
@@ -68,8 +73,10 @@ internal static class WorkspaceRecovery
                         if (!AnnotationArchive.IsRemote(source) && !string.IsNullOrWhiteSpace(source))
                             source = Path.GetFullPath(source);
                         string id = Guid.NewGuid().ToString("N");
-                        bool pyramid = image.isPyramidal;
-                        string? pixelFile = pyramid ? null : $"pixels-{id}.ome.tif";
+                        bool associatedRaster = IsAssociatedRaster(image);
+                        bool pyramid = image.isPyramidal && !associatedRaster;
+                        string? pixelFile = pyramid ? null : $"pixels-{id}" +
+                            (associatedRaster ? ".png" : ".ome.tif");
                         string? copySource = null;
                         if (pyramid && Exists(source) && source.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase))
                         {
@@ -97,7 +104,14 @@ internal static class WorkspaceRecovery
                 foreach (var item in pending)
                 {
                     AnnotationArchive.Write(store.Resolve(item.Record.AnnotationFile!), item.Annotations);
-                    if (item.Pixels != null) BioImage.SaveOME(item.Pixels, store.Resolve(item.Record.PixelFile!));
+                    if (item.Pixels != null)
+                    {
+                        string pixelPath = store.Resolve(item.Record.PixelFile!);
+                        if (item.Record.PixelFile!.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                            SaveAssociatedPng(item.Pixels, pixelPath);
+                        else
+                            BioImage.SaveOME(item.Pixels, pixelPath);
+                    }
                     if (item.CopySource != null) WorkspaceStore.CopyDataset(item.CopySource, store.Resolve(item.Record.PixelFile!));
                 }
                 store.Write(session);
@@ -174,6 +188,10 @@ internal static class WorkspaceRecovery
             var errors = new List<string>();
             var groups = new Dictionary<int, ImageView>();
             var selected = new Dictionary<int, (BioImage Image, WorkspaceView View)>();
+            var savedAssociatedSources = candidate.Session.Images
+                .Where(item => item.PixelFile != null && IsAssociatedRaster(item))
+                .Select(item => item.Source.Path)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             int? activeGroup = null;
             foreach (var item in candidate.Session.Images.OrderBy(i => i.Group).ThenBy(i => i.Index))
             {
@@ -181,8 +199,23 @@ internal static class WorkspaceRecovery
                 {
                     string path = item.PixelFile == null ? item.Source.Path : WorkspaceStore.ResolveUnder(directory, item.PixelFile);
                     if (item.PixelFile == null) item.Source.ValidateFile();
-                    BioImage image = await BioImage.OpenFileAsync(path, item.PixelFile == null ? item.Source.Series : 0,
-                        tab: false, addToImages: false);
+                    bool associatedRaster = IsAssociatedRaster(item);
+                    BioImage image = associatedRaster
+                        ? OpenAssociatedRaster(path, item.Source.Path)
+                        : await BioImage.OpenFileAsync(path, item.PixelFile == null ? item.Source.Series : 0,
+                            tab: false, addToImages: false);
+                    if (associatedRaster && item.PixelFile?.EndsWith(".png", StringComparison.OrdinalIgnoreCase) == true &&
+                        IsNearlyBlank(image.Buffers[0]))
+                    {
+                        BioImage? fromSlide = RestoreAssociatedFromSlide(owner, item);
+                        if (fromSlide != null && !IsNearlyBlank(fromSlide.Buffers[0]))
+                        {
+                            image.Dispose();
+                            image = fromSlide;
+                        }
+                        else
+                            fromSlide?.Dispose();
+                    }
                     image.Filename = item.Name ?? image.Filename;
                     if (owner.HasTab(image))
                         image.Filename = $"{Path.GetFileNameWithoutExtension(image.Filename)}-restored-{item.Id[..6]}{Path.GetExtension(image.Filename)}";
@@ -190,7 +223,9 @@ internal static class WorkspaceRecovery
                         groupViewer.AddImage(image);
                     else
                     {
-                        owner.AddTab(image);
+                        owner.AddTab(image,
+                            includeAssociatedImages: !savedAssociatedSources.Contains(item.Source.Path),
+                            includeInStageViewer: !associatedRaster);
                         groupViewer = owner.Viewer;
                         groups.Add(item.Group, groupViewer);
                     }
@@ -199,8 +234,16 @@ internal static class WorkspaceRecovery
                         WorkspaceStore.ResolveUnder(directory, item.AnnotationFile);
                     if (annotation != null)
                     {
-                        AnnotationArchive.Read(annotation).Apply(image);
-                        ImageView.RefreshAnnotationHistory(image);
+                        var archive = AnnotationArchive.Read(annotation);
+                        // Older OME-TIFF checkpoints could report a preview width
+                        // instead of the raster's real width. Empty archives need no
+                        // dimension validation; keep the original pixels intact.
+                        if (archive.Annotations.Length > 0 ||
+                            archive.Source.Width == image.SizeX && archive.Source.Height == image.SizeY)
+                        {
+                            archive.Apply(image);
+                            ImageView.RefreshAnnotationHistory(image);
+                        }
                     }
                     WorkspaceViewSettings.Apply(image, item.View);
                     if (item.Selected) selected[item.Group] = (image, item.View);
@@ -284,6 +327,131 @@ internal static class WorkspaceRecovery
             return copy;
         }
         catch { copy.Dispose(); throw; }
+    }
+
+    private static bool IsAssociatedRaster(BioImage image) =>
+        !image.isPyramidal && image.Buffers.Count == 1 &&
+        image.SizeZ == 1 && image.SizeC == 1 && image.SizeT == 1 &&
+        image.Buffers[0].PixelFormat == AForge.PixelFormat.Format32bppArgb &&
+        image.Filename.EndsWith(".png", StringComparison.OrdinalIgnoreCase) &&
+        !image.SourceFile.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAssociatedRaster(WorkspaceImage item) =>
+        item.Name?.EndsWith(".png", StringComparison.OrdinalIgnoreCase) == true &&
+        (item.PixelFile != null &&
+            !item.Source.Path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+         item.PixelFile == null &&
+            item.Source.Path.EndsWith(".ome.tif", StringComparison.OrdinalIgnoreCase) &&
+            Path.GetFullPath(item.Source.Path).StartsWith(Path.GetFullPath(Root) + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase));
+
+    private static void SaveAssociatedPng(BioImage image, string path)
+    {
+        using var bitmap = ToSystemBitmap(image.Buffers[0]);
+        bitmap.Save(path, DrawingImageFormat.Png);
+    }
+
+    private static BioImage OpenAssociatedRaster(string path, string source)
+    {
+        int width, height;
+        byte[] pixels;
+        if (path.EndsWith(".tif", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".tiff", StringComparison.OrdinalIgnoreCase))
+            (width, height, pixels) = ReadAssociatedTiff(path);
+        else
+        {
+            using var bitmap = new System.Drawing.Bitmap(path);
+            width = bitmap.Width;
+            height = bitmap.Height;
+            pixels = new byte[checked(width * height * 4)];
+            var region = new System.Drawing.Rectangle(0, 0, width, height);
+            var data = bitmap.LockBits(region, DrawingImageLockMode.ReadOnly, DrawingPixelFormat.Format32bppArgb);
+            try
+            {
+                for (int row = 0; row < height; row++)
+                    Marshal.Copy(IntPtr.Add(data.Scan0, row * data.Stride), pixels, row * width * 4, width * 4);
+            }
+            finally { bitmap.UnlockBits(data); }
+        }
+
+        var image = new BioImage(source + "::associated");
+        image.file = source;
+        image.Resolutions.Add(new Resolution(width, height,
+            AForge.PixelFormat.Format32bppArgb, 1, 1, 1, 0, 0, 0));
+        image.Buffers.Add(new AForge.Bitmap("", width, height,
+            AForge.PixelFormat.Format32bppArgb, pixels, new ZCT(), 0, null!,
+            littleEndian: true, interleaved: true));
+        image.Channels.Add(new Channel(0, 8, 4));
+        image.UpdateCoords(1, 1, 1);
+        image.Volume = new VolumeD(new Point3D(0, 0, 0), new Point3D(width, height, 1));
+        image.Coordinate = new ZCT(0, 0, 0);
+        return image;
+    }
+
+    private static (int Width, int Height, byte[] Pixels) ReadAssociatedTiff(string path)
+    {
+        using var tiff = Tiff.Open(path, "r") ?? throw new IOException("Could not open the associated image TIFF.");
+        int width = tiff.GetField(TiffTag.IMAGEWIDTH)![0].ToInt();
+        int height = tiff.GetField(TiffTag.IMAGELENGTH)![0].ToInt();
+        int samples = tiff.GetField(TiffTag.SAMPLESPERPIXEL)![0].ToInt();
+        int bits = tiff.GetField(TiffTag.BITSPERSAMPLE)![0].ToInt();
+        if (width <= 0 || height <= 0 || samples != 4 || bits != 8 ||
+            tiff.ScanlineSize() < (long)width * 4)
+            throw new InvalidDataException("The associated image TIFF does not contain 8-bit four-sample pixels.");
+        var pixels = new byte[checked(width * height * 4)];
+        var scanline = new byte[tiff.ScanlineSize()];
+        for (int row = 0; row < height; row++)
+        {
+            if (!tiff.ReadScanline(scanline, row))
+                throw new IOException($"Could not read associated image row {row}.");
+            Buffer.BlockCopy(scanline, 0, pixels, row * width * 4, width * 4);
+        }
+        return (width, height, pixels);
+    }
+
+    private static bool IsNearlyBlank(AForge.Bitmap bitmap)
+    {
+        byte[] pixels = bitmap.Bytes;
+        int samples = Math.Min(bitmap.Width * bitmap.Height, pixels.Length / 4);
+        int nonBlack = 0;
+        for (int i = 0; i < samples * 4; i += 4)
+            if ((pixels[i] | pixels[i + 1] | pixels[i + 2]) != 0 && ++nonBlack > samples / 1000)
+                return false;
+        return true;
+    }
+
+    private static BioImage? RestoreAssociatedFromSlide(TabsView owner, WorkspaceImage item)
+    {
+        foreach (var (viewer, _) in owner.WorkspaceViewers())
+            foreach (BioImage slide in viewer.Images)
+            {
+                if (!string.Equals(slide.SourceFile, item.Source.Path, StringComparison.OrdinalIgnoreCase) ||
+                    slide.OpenSlideBase?.SlideImage == null)
+                    continue;
+                foreach (var entry in slide.OpenSlideBase.SlideImage.GetAssociatedImages())
+                    if (!string.IsNullOrWhiteSpace(entry.Key) &&
+                        item.Name?.Contains("-" + entry.Key, StringComparison.OrdinalIgnoreCase) == true)
+                        return TabsView.CreateAssociatedImageTab(slide, entry.Key, entry.Value);
+            }
+        return null;
+    }
+
+    private static System.Drawing.Bitmap ToSystemBitmap(AForge.Bitmap source)
+    {
+        var bitmap = new System.Drawing.Bitmap(source.Width, source.Height, DrawingPixelFormat.Format32bppArgb);
+        var region = new System.Drawing.Rectangle(0, 0, source.Width, source.Height);
+        var data = bitmap.LockBits(region, DrawingImageLockMode.WriteOnly, DrawingPixelFormat.Format32bppArgb);
+        try
+        {
+            byte[] pixels = source.Bytes;
+            if (pixels.Length < (long)source.Width * source.Height * 4)
+                throw new InvalidDataException("The associated image has incomplete pixels.");
+            for (int row = 0; row < source.Height; row++)
+                Marshal.Copy(pixels, row * source.Width * 4,
+                    IntPtr.Add(data.Scan0, row * data.Stride), source.Width * 4);
+        }
+        finally { bitmap.UnlockBits(data); }
+        return bitmap;
     }
 
     private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);

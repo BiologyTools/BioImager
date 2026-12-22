@@ -136,6 +136,11 @@ namespace BioImager
         /// @return The method is returning a void.
         public void AddTab(BioImage b)
         {
+            AddTab(b, includeAssociatedImages: true, includeInStageViewer: true);
+        }
+
+        internal void AddTab(BioImage b, bool includeAssociatedImages, bool includeInStageViewer)
+        {
             if (b == null)
                 return;
             if (HasTab(b))
@@ -145,8 +150,9 @@ namespace BioImager
                 {
                     if (HasTab(b))
                         return;
-                    AddTabCore(b);
-                    AddAssociatedImageTabs(b);
+                    AddTabCore(b, includeInStageViewer);
+                    if (includeAssociatedImages)
+                        AddAssociatedImageTabs(b);
                     if (captureViewerTab?.Controls.Count > 0 &&
                         captureViewerTab.Controls[0] is ImageView shared)
                     {
@@ -320,7 +326,7 @@ namespace BioImager
             tabControl.SelectedIndex = tabControl.TabCount - 1;
             ResizeView();
         }
-        private static BioImage CreateAssociatedImageTab(BioImage source, string name, AssociatedImage image)
+        internal static BioImage CreateAssociatedImageTab(BioImage source, string name, AssociatedImage image)
         {
             if (source == null || image == null)
                 return null;

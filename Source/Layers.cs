@@ -13,31 +13,50 @@ namespace BioImager
 {
     public partial class Layers : Form
     {
+        private readonly ImageView? viewer;
+        private bool populating;
+
         public Layers()
         {
             InitializeComponent();
         }
 
+        public Layers(ImageView viewer) : this()
+        {
+            this.viewer = viewer;
+        }
+
         private void Layers_Activated(object sender, EventArgs e)
         {
-            layersBox.Items.Clear();
-            for (int i = 0; i < App.viewer.Layers.Count; i++)
+            if (viewer == null || viewer.IsDisposed) return;
+            populating = true;
+            try
             {
-                ListViewItem l = new ListViewItem(App.viewer.Layers[i].Resolution.ToString());
-                l.Checked = App.viewer.Layers[i].Enabled;
-                layersBox.Items.Add(l);
+                layersBox.Items.Clear();
+                for (int i = 0; i < viewer.Layers.Count; i++)
+                {
+                    var layer = viewer.Layers[i];
+                    var item = new ListViewItem(layer.Resolution.ToString())
+                    {
+                        Tag = i,
+                        Checked = layer.Enabled
+                    };
+                    layersBox.Items.Add(item);
+                }
             }
+            finally { populating = false; }
         }
 
         private void layersBox_ItemChecked(object sender, ItemCheckedEventArgs e)
         {
-            double r = double.Parse(e.Item.Text);
-            for (int i = 0; i < layersBox.Items.Count; i++)
-            {
-                if (r == App.viewer.Layers[i].Resolution)
-                    App.viewer.Layers[i] = new Layer(App.viewer.Layers[i].Resolution,e.Item.Checked);
-                App.viewer.UpdateView();
-            }
+            if (populating || viewer == null || viewer.IsDisposed ||
+                e.Item.Tag is not int index || index < 0 || index >= viewer.Layers.Count)
+                return;
+            var layer = viewer.Layers[index];
+            if (layer.Enabled == e.Item.Checked) return;
+            layer.Enabled = e.Item.Checked;
+            viewer.Layers[index] = layer;
+            viewer.UpdateView();
         }
     }
 }
