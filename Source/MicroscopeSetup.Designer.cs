@@ -2470,7 +2470,7 @@ namespace BioImager
             this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 13F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(95)))), ((int)(((byte)(122)))), ((int)(((byte)(156)))));
-            this.ClientSize = new System.Drawing.Size(956, 405);
+            this.ClientSize = new System.Drawing.Size(1114, 405);
             this.Controls.Add(this.pythonMicroscopeBut);
             this.Controls.Add(this.setLibBut);
             this.Controls.Add(this.useLibBox);

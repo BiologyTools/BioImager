@@ -178,7 +178,7 @@ namespace BioImager
             {
                 get
                 {
-                    return GetConfigs("ConfigGroup", "Objective").Length;
+                    return List.Count;
                 }
             }
             public static List<Objective> List = new List<Objective>();
@@ -196,9 +196,50 @@ namespace BioImager
             }
             internal static void Initialize()
             {
-                foreach (Conf obj in GetConfigs("ConfigGroup", "Objective"))
+                List.Clear();
+                TurretName = "";
+                if (core == null)
+                    return;
+                var groups = core.getAvailableConfigGroups();
+                for (int groupIndex = 0; groupIndex < groups.size(); groupIndex++)
                 {
-                    List.Add(new Objective(obj.Values[0], int.Parse(obj.Values[3]), int.Parse(obj.Values[0].Replace("X", ""))));
+                    string group = groups.get(groupIndex);
+                    if (group.Equals("Objective", StringComparison.OrdinalIgnoreCase))
+                    {
+                        TurretName = group;
+                        break;
+                    }
+                }
+                if (TurretName.Length == 0)
+                    return;
+
+                var presets = core.getAvailableConfigs(TurretName);
+                for (int presetIndex = 0; presetIndex < presets.size(); presetIndex++)
+                {
+                    string name = presets.get(presetIndex);
+                    var config = core.getConfigData(TurretName, name);
+                    int? slot = null;
+                    for (long settingIndex = 0; settingIndex < config.size(); settingIndex++)
+                    {
+                        var setting = config.getSetting(settingIndex);
+                        string property = setting.getPropertyName();
+                        string value = setting.getPropertyValue();
+                        if (property.Equals("State", StringComparison.OrdinalIgnoreCase) &&
+                            int.TryParse(value, out int state))
+                        {
+                            slot = state;
+                            break;
+                        }
+                        if (property.Equals("Label", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { slot = checked((int)core.getStateFromLabel(setting.getDeviceLabel(), value)); }
+                            catch (Exception) { }
+                            if (slot.HasValue)
+                                break;
+                        }
+                    }
+                    if (slot is >= 0 and < 7 && List.All(item => item.Index != slot.Value))
+                        List.Add(new Objective(name, slot.Value, 0));
                 }
             }
 
@@ -209,16 +250,22 @@ namespace BioImager
             }
             public static void SetPosition(int i)
             {
-                core.setConfig(TurretName, List[i].Name);
+                Objective? objective = List.Find(item => item.Index == i);
+                if (objective is null)
+                    throw new InvalidOperationException($"No Micro-Manager objective is configured for turret slot {i + 1}.");
+                if (core == null || string.IsNullOrEmpty(TurretName))
+                    throw new InvalidOperationException("Micro-Manager has no active objective configuration group.");
+                core.setConfig(TurretName, objective.Name);
             }
             public static int GetPosition()
             {
+                if (core == null || string.IsNullOrEmpty(TurretName))
+                    return -1;
                 string s = core.getCurrentConfig(TurretName);
-                int i = 0;
                 foreach(Objective obj in Objectives.List)
                 {
                     if (obj.Name == s)
-                        return i;
+                        return obj.Index;
                 }
                 return -1;
             }

@@ -348,7 +348,7 @@ namespace BioImager
         {
             get
             {
-                return Win32.GetKeyState(Keys.LControlKey);
+                return (Control.ModifierKeys & Keys.Control) == Keys.Control;
             }
         }
         private bool x1State = false;
@@ -448,7 +448,12 @@ namespace BioImager
                 if (value >= 0 && value < Images.Count)
                 {
                     if (value != field)
+                    {
                         App.tools?.FinishAnnotationGesture();
+                        if (!selectingImagesByMouse)
+                            foreach (BioImage image in Images)
+                                image.selected = ReferenceEquals(image, Images[value]);
+                    }
                     App.viewer = this;
                     field = value;
                     InitGUI();
@@ -457,6 +462,7 @@ namespace BioImager
                 }
             }
         } = 0;
+        private bool selectingImagesByMouse;
         public Tools tools { get { return App.tools; } }
         public string filepath = "";
         public int serie = 0;
@@ -533,6 +539,8 @@ namespace BioImager
             ZCT initialCoordinate = new ZCT(im.Coordinate.Z, im.Coordinate.C, im.Coordinate.T);
             Images.Add(im);
             SelectedIndex = Images.Count - 1;
+            foreach (BioImage image in Images)
+                image.selected = ReferenceEquals(image, im);
             centerOnNextResize = true;
             bool c = false;
             double layerResolution = LayerResolution(im);
@@ -1472,7 +1480,6 @@ namespace BioImager
                 overviewPanel.Invalidate();
             }
         }
-        bool updating = false;
         /// It takes a list of images, and for each image, it gets the image at the current Z, C, T
         /// coordinates, and then converts it to a bitmap
         /// 
@@ -1698,6 +1705,16 @@ namespace BioImager
             }
             if (SelectedImage == null)
             {
+                // The last pyramidal image may have left a live GL surface behind.
+                // Invalidate pending tile uploads before its source is disposed.
+                if (gl.Parent == viewpanel)
+                {
+                    slideRenderer?.ClearCache();
+                    gl.SetTilesToRender(Array.Empty<TileRenderInfo>());
+                    gl.Visible = false;
+                    viewpanel.Controls.Remove(gl);
+                    gl.ClearOverlayBitmap();
+                }
                 hScrollBar.Visible = false;
                 vScrollBar.Visible = false;
                 PerformLayout();
@@ -1716,11 +1733,14 @@ namespace BioImager
             }
             else
             {
-                if (gl.Visible)
-                    gl.Visible = false;
                 if (gl.Parent == viewpanel)
+                {
+                    slideRenderer?.ClearCache();
+                    gl.SetTilesToRender(Array.Empty<TileRenderInfo>());
+                    gl.Visible = false;
                     viewpanel.Controls.Remove(gl);
-                gl.ClearOverlayBitmap();
+                    gl.ClearOverlayBitmap();
+                }
             }
             hScrollBar.Visible = UsesSlideRenderer(SelectedImage);
             vScrollBar.Visible = UsesSlideRenderer(SelectedImage);
@@ -1731,53 +1751,64 @@ namespace BioImager
         public void RemoveImage(int i)
         {
             App.tools?.FinishAnnotationGesture();
-            do
-            {
-                System.Threading.Thread.Sleep(50);
-                Application.DoEvents();
-            } while (drawing || updating);
             BioImage image = Images[i];
+            image.selected = false;
             bool sharedFile = App.tabsView?.IsSharedOpenedFile(this, image) == true;
+            if (!sharedFile)
+                BioLib.Images.images.Remove(image);
             App.tabsView?.ForgetSharedOpenedFile(this, image);
             if (!sharedFile)
                 App.tabsView?.UnregisterOpenedImage(this, image);
+            Images.RemoveAt(i);
+            ++zarrRgbRequest;
+            if (Images.Count > 0)
+            {
+                SelectedIndex = Math.Min(SelectedIndex, Images.Count - 1);
+                if (!Images.Any(image => image.selected))
+                    Images[SelectedIndex].selected = true;
+                UpdateImages();
+            }
+            else
+            {
+                if (StageCanvasMode)
+                    stageViewportInitialized = false;
+                UpdateView(false);
+            }
             if (!sharedFile)
             {
                 AnnotationHistory.For(image).Clear();
                 image.Dispose();
             }
-            Images.RemoveAt(i);
-            if (Images.Count > 0)
-            {
-                SelectedIndex = Math.Min(SelectedIndex, Images.Count - 1);
-                UpdateImages();
-            }
-            else
-                UpdateView(false);
+            App.tabsView?.CloseEmptyImageTab(this);
         }
         public void RemoveImages()
         {
             App.tools?.FinishAnnotationGesture();
-            do
-            {
-                Thread.Sleep(50);
-                Application.DoEvents();
-            } while (drawing || updating);
+            var ownedImages = new List<BioImage>();
             for (int i = 0; i < Images.Count; i++)
             {
                 BioImage image = Images[i];
+                image.selected = false;
                 bool sharedFile = App.tabsView?.IsSharedOpenedFile(this, image) == true;
+                if (!sharedFile)
+                    BioLib.Images.images.Remove(image);
                 App.tabsView?.ForgetSharedOpenedFile(this, image);
                 if (!sharedFile)
                     App.tabsView?.UnregisterOpenedImage(this, image);
                 if (!sharedFile)
-                {
-                    AnnotationHistory.For(image).Clear();
-                    image.Dispose();
-                }
+                    ownedImages.Add(image);
             }
             Images.Clear();
+            ++zarrRgbRequest;
+            if (StageCanvasMode)
+                stageViewportInitialized = false;
             UpdateView(false);
+            foreach (BioImage image in ownedImages)
+            {
+                AnnotationHistory.For(image).Clear();
+                image.Dispose();
+            }
+            App.tabsView?.CloseEmptyImageTab(this);
         }
         Bitmap bitmap;
         /// It takes a 16-bit image, converts it to 8-bit, and then converts it to a DirectX texture
@@ -2727,7 +2758,7 @@ namespace BioImager
                 if (Bitmaps.Count == 0)
                     return;
                 System.Drawing.RectangleF[] rf = new System.Drawing.RectangleF[1];
-                System.Drawing.Pen blue = new System.Drawing.Pen(Brushes.Blue, 1 / Scale.Width);
+                System.Drawing.Pen selectionOutline = new System.Drawing.Pen(Brushes.Yellow, 1 / Scale.Width);
                 for (int i = 0; i < Images.Count && i < Bitmaps.Count; i++)
                 {
                     BioImage im = Images[i];
@@ -2750,10 +2781,10 @@ namespace BioImager
                     {
                         g.DrawImage(Bitmaps[i], (float)r.X, (float)r.Y, (float)r.W, (float)r.H);
                     }
-                    if (ReferenceEquals(im, SelectedImage) && !SelectedImage.isPyramidal)
+                    if (im.selected && !im.isPyramidal)
                     {
                         rf[0] = new System.Drawing.RectangleF((float)r.X, (float)r.Y, (float)r.W, (float)r.H);
-                        g.DrawRectangles(blue, rf);
+                        g.DrawRectangles(selectionOutline, rf);
                     }
                 }
                 if (ShowStage)
@@ -2764,7 +2795,7 @@ namespace BioImager
                     System.Drawing.Pen red = new System.Drawing.Pen(Brushes.Red, 1 / Scale.Width);
                     g.DrawRectangle(red, v[0].X, v[0].Y, v[0].Width, v[0].Height);
                 }
-                blue.Dispose();
+                selectionOutline.Dispose();
                 update = false;
             }
             catch (Exception e)
@@ -3216,34 +3247,42 @@ namespace BioImager
             if (SelectedImage == null)
                 return;
             tools.BringToFront();
-            int previousIndex = SelectedIndex;
-            if (StageCanvasMode)
+            if (e.Button == MouseButtons.Left)
             {
-                BioImage? hit = StageImagesForDisplay().OrderBy(b => ReferenceEquals(b, SelectedImage) ? 1 : 0)
-                    .ThenBy(b => UsesSlideRenderer(b) ? 0 : 1)
-                    .LastOrDefault(b => StageBounds(b).IntersectsWith(p));
-                foreach (BioImage image in Images) image.selected = ReferenceEquals(image, hit);
-                if (hit != null) SelectedIndex = Images.IndexOf(hit);
-            }
-            else
-            {
-                int ind = 0;
-                foreach (BioImage b in Images)
+                BioImage? hit = StageCanvasMode
+                    ? StageImagesForDisplay().OrderBy(b => ReferenceEquals(b, SelectedImage) ? 1 : 0)
+                        .ThenBy(b => UsesSlideRenderer(b) ? 0 : 1)
+                        .LastOrDefault(b => StageBounds(b).IntersectsWith(p))
+                    : Images.LastOrDefault(b => new RectangleD(b.Volume.Location.X, b.Volume.Location.Y,
+                        b.Volume.Width, b.Volume.Height).IntersectsWith(p));
+                if (hit != null)
                 {
-                    RectangleD r = new RectangleD(b.Volume.Location.X, b.Volume.Location.Y,
-                        b.Volume.Width, b.Volume.Height);
-                    if (r.IntersectsWith(p))
-                    {
-                        b.selected = true;
-                        SelectedIndex = ind;
-                    }
-                    else
-                        b.selected = false;
-                    ind++;
+                    selectingImagesByMouse = true;
+                    try { SelectedIndex = Images.IndexOf(hit); }
+                    finally { selectingImagesByMouse = false; }
                 }
-            }
-            if (StageCanvasMode && SelectedIndex != previousIndex)
+                if (Ctrl)
+                {
+                    if (hit != null)
+                    {
+                        hit.selected = !hit.selected;
+                        if (!hit.selected)
+                        {
+                            int remaining = Images.FindLastIndex(image => image.selected);
+                            if (remaining >= 0)
+                            {
+                                selectingImagesByMouse = true;
+                                try { SelectedIndex = remaining; }
+                                finally { selectingImagesByMouse = false; }
+                            }
+                        }
+                    }
+                }
+                else
+                    foreach (BioImage image in Images)
+                        image.selected = ReferenceEquals(image, hit);
                 UpdateView(false);
+            }
             PointD toolPoint = StageCanvasMode && SelectedImage != null
                 ? StageToImageWorld(SelectedImage, p) : p;
             pd = toolPoint;
@@ -4047,6 +4086,8 @@ namespace BioImager
             if (SelectedIndex != i)
                 SelectedIndex = i;
             BioImage image = Images[i];
+            foreach (BioImage candidate in Images)
+                candidate.selected = ReferenceEquals(candidate, image);
             if (StageCanvasMode)
             {
                 FitStageImage(image);
@@ -4370,23 +4411,24 @@ namespace BioImager
             UpdateView();
         }
         /// Move the stage to the location of the selected image
-        /// 
-        /// @return The method is returning the value of the SelectedImage property.
         public void MoveStageToImage()
         {
-            if (SelectedImage == null)
-                return;
-            Microscope.Stage.SetPosition(SelectedImage.Volume.Location.X, SelectedImage.Volume.Location.Y);
-            update = true;
-            UpdateView();
+            MoveStageToImage(SelectedIndex);
         }
         /// Move the stage to the location of the image at index i
         /// 
         /// @param i the index of the image in the list of images
         public void MoveStageToImage(int i)
         {
+            if ((uint)i >= (uint)Images.Count)
+                return;
+            App.viewer = this;
+            PointD target = StageOrigin(Images[i]);
+            if (!double.IsFinite(target.X) || !double.IsFinite(target.Y))
+                throw new InvalidOperationException("The image has no valid stage position.");
+            if (!Microscope.Stage.TrySetPosition(target.X, target.Y))
+                throw new InvalidOperationException("The stage did not move to the image.");
             update = true;
-            Microscope.Stage.SetPosition(Images[i].Volume.Location.X, Images[i].Volume.Location.Y);
             UpdateView();
         }
         /// It's a function that is called when the user clicks on the "Go To Stage" button in the menu
@@ -4407,25 +4449,27 @@ namespace BioImager
         /// @return The index of the image in the list.
         private void moveStageToImageToolStripMenuItem_DropDownItemClicked(object sender, ToolStripItemClickedEventArgs e)
         {
-            int i = 0;
-            foreach (var item in Images)
+            if (e.ClickedItem.Tag is int index && (uint)index < (uint)Images.Count)
+                MoveStageToImageFromMenu(index);
+        }
+
+        private void MoveStageToImageFromMenu(int index)
+        {
+            try { MoveStageToImage(index); }
+            catch (Exception error)
             {
-                if (item.ID.Contains(e.ClickedItem.Text))
-                {
-                    MoveStageToImage(i);
-                    return;
-                }
-                i++;
+                MessageBox.Show(this, error.Message, "Move Stage To Image",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
-        /// Move the stage to the center of the image
+        /// Move the stage to the selected image
         /// 
         /// @param sender The object that raised the event.
         /// @param EventArgs The event arguments.
         private void moveStageToImageToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            MoveStageToImage();
+            MoveStageToImageFromMenu(SelectedIndex);
         }
         private void layersToolStripMenuItem_Click(object sender, EventArgs e)
         {
@@ -4469,20 +4513,24 @@ namespace BioImager
         }
         private async void removeImageToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            if (SelectedIndex < 0) return;
+            if (SelectedIndex < 0 || SelectedIndex >= Images.Count) return;
             var image = Images[SelectedIndex];
-            if (App.tabsView?.IsSharedOpenedFile(this, image) != true &&
-                !await App.tabsView.PrepareCloseDocumentsAsync([image])) return;
-            int index = Images.IndexOf(image);
-            if (index >= 0) RemoveImage(index);
+            if (App.tabsView != null && !await App.tabsView.PrepareCloseDocumentsAsync([image])) return;
+            ImageView owner = App.tabsView?.FindOpenedImageOwner(this, image) ?? this;
+            int index = owner.Images.IndexOf(image);
+            if (index >= 0) owner.RemoveImage(index);
         }
 
         private async void removeImagesToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            var ownedImages = Images.Where(image =>
-                App.tabsView?.IsSharedOpenedFile(this, image) != true).ToArray();
-            if (!await App.tabsView.PrepareCloseDocumentsAsync(ownedImages)) return;
-            RemoveImages();
+            var images = Images.ToArray();
+            if (App.tabsView != null && !await App.tabsView.PrepareCloseDocumentsAsync(images)) return;
+            foreach (BioImage image in images)
+            {
+                ImageView owner = App.tabsView?.FindOpenedImageOwner(this, image) ?? this;
+                int index = owner.Images.IndexOf(image);
+                if (index >= 0) owner.RemoveImage(index);
+            }
         }
         #region OpenSlide
         private OpenSlideBase _openSlideBase;

@@ -49,18 +49,21 @@ namespace BioImager
         private static readonly XNamespace MosaicFields = CameraMosaicField.XmlNamespace;
         private const string OmeXmlDeclaration = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 
-        internal static IEnumerable<(int Width, int Height)> GetReducedSizes(int width, int height)
+        internal static IEnumerable<(int Width, int Height)> GetReducedSizes(int width, int height, bool fullDepth = false)
         {
-            while (Math.Max(width, height) > PyramidTileSize && Math.Min(width, height) > 1)
+            while (fullDepth ? Math.Max(width, height) > 1
+                : Math.Max(width, height) > PyramidTileSize && Math.Min(width, height) > 1)
             {
-                width /= 2;
-                height /= 2;
+                width = Math.Max(1, width / 2);
+                height = Math.Max(1, height / 2);
                 yield return (width, height);
             }
         }
 
-        internal static void Save(BioImage image, string path, bool pyramidal)
+        internal static void Save(BioImage image, string path, bool pyramidal, int? levelCount = null)
         {
+            if (levelCount is < 2)
+                throw new ArgumentOutOfRangeException(nameof(levelCount), "A pyramid needs at least two levels.");
             if (image.Buffers.Count == 0 || (long)image.SizeZ * image.SizeC * image.SizeT != image.Buffers.Count)
                 throw new InvalidOperationException("The capture does not contain a complete set of image planes.");
             var first = image.Buffers[0];
@@ -102,10 +105,16 @@ namespace BioImager
             // Stage the file beside its destination so an interrupted export leaves no partial capture.
             string stagingPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,
                 ".bioimager-" + Guid.NewGuid().ToString("N") + ".tif");
-            var reducedSizes = pyramidal ? GetReducedSizes(first.Width, first.Height).ToArray() : [];
+            var reducedSizes = pyramidal
+                ? GetReducedSizes(first.Width, first.Height, fullDepth: levelCount.HasValue)
+                    .Take(levelCount is int count ? count - 1 : int.MaxValue).ToArray()
+                : [];
+            if (levelCount is int requested && reducedSizes.Length != requested - 1)
+                throw new InvalidOperationException("The camera image is too small for the requested pyramid levels.");
             bool hasPyramid = reducedSizes.Length > 0;
             var size = new CameraFrameSize(first.Width, first.Height, layout.OutputBytesPerPixel);
-            bool bigTiff = CameraStorageEstimate.ForSeries(size, planes.Count, omeZarr: false, pyramidal) >= 2L * 1024 * 1024 * 1024;
+            bool bigTiff = CameraStorageEstimate.ForSeries(size, planes.Count, omeZarr: false, pyramidal, levelCount)
+                >= 2L * 1024 * 1024 * 1024;
             try
             {
                 string description = hasPyramid ? PendingDescription : CreateDescription(path, pixels, origin,
@@ -457,7 +466,9 @@ namespace BioImager
             token.ThrowIfCancellationRequested();
             var header = source.Header;
             int planes = checked(source.SizeZ * header.Channels.Length);
-            var reduced = (header.ReducedLevels > 0 ? GetReducedSizes(header.Width, header.Height) : []).ToArray();
+            var reduced = (header.ReducedLevels > 0
+                ? GetReducedSizes(header.Width, header.Height, fullDepth: true).Take(header.ReducedLevels)
+                : []).ToArray();
             if (reduced.Length != header.ReducedLevels)
                 throw new InvalidDataException("The TIFF checkpoint does not match the capture pyramid layout.");
             var pyramid = reduced.Length == 0 ? null : CameraStorageEstimate.MeasurePyramidLayout(reduced, source.SizeT, planes);

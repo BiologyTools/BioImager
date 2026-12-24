@@ -20,7 +20,17 @@ namespace BioImager
         public MicroscopeSetup objectiveSetup = null;
         private readonly ToolStripMenuItem tiffCapture = new("Save as OME-TIFF");
         private readonly ToolStripMenuItem zarrCapture = new("Save as OME-Zarr");
-        private readonly ToolStripMenuItem pyramidCapture = new("Pyramidal OME-TIFF");
+        private readonly ToolStripMenuItem pyramidCapture = new("Build reduced levels (OME-TIFF)");
+        private readonly ToolStripMenuItem takeObjectivePyramid = new("Take Pyramidal Image…");
+        private readonly System.Windows.Forms.Button takePyramid = new()
+        {
+            Text = "Take Pyramid…",
+            Name = "takePyramid",
+            Location = new System.Drawing.Point(205, 222),
+            Size = new System.Drawing.Size(122, 29),
+            TabIndex = 168,
+            UseVisualStyleBackColor = false
+        };
         private readonly ToolStripMenuItem separateTiles = new("Save TIFF tiles separately") { CheckOnClick = true };
         private readonly ToolStripMenuItem reviewLastCapture = new("Review last capture…") { Enabled = false };
         private readonly ToolStripMenuItem reviewSavedTiffStack = new("Review camera OME-TIFF…");
@@ -44,6 +54,10 @@ namespace BioImager
         public StageTool()
         {
             InitializeComponent();
+            takePyramid.BackColor = takeImageBut.BackColor;
+            takePyramid.ForeColor = takeImageBut.ForeColor;
+            panel2.Controls.Add(takePyramid);
+            takePyramid.Click += async (_, _) => await TakePyramidAsync();
             Microscope.Initialize();
             RefreshLastCaptureDisplay();
             //panel.Controls.Add(App.stageView);
@@ -60,7 +74,7 @@ namespace BioImager
             var recoverCapture = new ToolStripMenuItem("Recover interrupted acquisition…");
             var zStack = new ToolStripMenuItem("Take Z-Stack…");
             var revealLastCapture = new ToolStripMenuItem("Show last capture in File Explorer") { Enabled = false };
-            acquisitionMenu.DropDownItems.AddRange([exposure, timeLapse, zStack, new ToolStripSeparator(),
+            acquisitionMenu.DropDownItems.AddRange([exposure, timeLapse, zStack, takeObjectivePyramid, new ToolStripSeparator(),
                 tiffCapture, zarrCapture, pyramidCapture, separateTiles,
                 new ToolStripSeparator(), recoverCapture, reviewLastCapture, revealLastCapture, reviewSavedTiffStack, reviewSavedZarr,
                 new ToolStripSeparator(), stopAndSaveCapture, cancelCapture]);
@@ -68,7 +82,7 @@ namespace BioImager
             {
                 bool directCameraReady = panel2.Enabled && Microscope.HasDirectCamera && !Microscope.IsCameraAcquiring;
                 tiffCapture.Enabled = zarrCapture.Enabled = pyramidCapture.Enabled = directCameraReady;
-                exposure.Enabled = timeLapse.Enabled = zStack.Enabled = directCameraReady;
+                exposure.Enabled = timeLapse.Enabled = zStack.Enabled = takeObjectivePyramid.Enabled = directCameraReady;
                 separateTiles.Enabled = panel2.Enabled && !zarrCapture.Checked;
                 reviewLastCapture.Enabled = revealLastCapture.Enabled = panel2.Enabled
                     && GetReviewableSavedCapture() != null;
@@ -86,6 +100,7 @@ namespace BioImager
                 finally { choosingCaptureRecovery = false; }
             };
             zStack.Click += async (_, _) => await TakeZStackAsync();
+            takeObjectivePyramid.Click += async (_, _) => await TakePyramidAsync();
             reviewLastCapture.Click += async (_, _) =>
             {
                 if (GetReviewableSavedCapture() is { } path)
@@ -134,9 +149,23 @@ namespace BioImager
             };
             menuStrip.Items.Add(acquisitionMenu);
             dockBox.Checked = Properties.Settings.Default.DockMicro;
-            moveXBox.Value = (decimal)Microscope.GetObjectiveViewRectangle().W;
-            moveYBox.Value = (decimal)Microscope.GetObjectiveViewRectangle().H;
+            int currentObjective;
+            try { currentObjective = Microscope.Objectives.GetPosition(); }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.WriteLine($"Could not read the initial objective position: {error.Message}");
+                currentObjective = -1;
+            }
+            if ((uint)currentObjective >= (uint)Microscope.Objectives.List.Count)
+                currentObjective = Microscope.Objectives.List.FindIndex(objective =>
+                    double.IsFinite(objective.ViewWidth) && objective.ViewWidth > 0 &&
+                    double.IsFinite(objective.ViewHeight) && objective.ViewHeight > 0);
+            if (currentObjective < 0 && objBox.Items.Count > 0)
+                currentObjective = 0;
+            if (currentObjective >= 0)
+                objBox.SelectedIndex = currentObjective;
             Microscope.viewSize = new PointD((double)moveXBox.Value, (double)moveYBox.Value);
+            App.viewer?.UpdateView(false);
             UpdateSlices();
 
             timer.Start();
@@ -246,15 +275,28 @@ namespace BioImager
 
         private void objBox_SelectedIndexChanged(object sender, EventArgs e)
         {
-            moveXBox.Value = (decimal)Microscope.Objectives.List[objBox.SelectedIndex].ViewWidth;
-            moveYBox.Value = (decimal)Microscope.Objectives.List[objBox.SelectedIndex].ViewHeight;
+            if (objBox.SelectedIndex < 0)
+                return;
+            var objective = Microscope.Objectives.List[objBox.SelectedIndex];
+            if (double.IsFinite(objective.ViewWidth) && objective.ViewWidth > 0 &&
+                objective.ViewWidth <= (double)moveXBox.Maximum)
+                moveXBox.Value = (decimal)objective.ViewWidth;
+            if (double.IsFinite(objective.ViewHeight) && objective.ViewHeight > 0 &&
+                objective.ViewHeight <= (double)moveYBox.Maximum)
+                moveYBox.Value = (decimal)objective.ViewHeight;
         }
         private void setObjBut_Click(object sender, EventArgs e)
         {
-            if (objBox.SelectedItem == null)
+            if (objBox.SelectedIndex < 0)
                 return;
-            Objectives.Objective o = (Objectives.Objective)objBox.SelectedItem;
-            Microscope.Objectives.SetPosition(o.Index);
+            try
+            {
+                Microscope.Objectives.SetPosition(objBox.SelectedIndex);
+            }
+            catch (InvalidOperationException error)
+            {
+                MessageBox.Show(this, error.Message, "Set Objective", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private void topMostBox_CheckedChanged(object sender, EventArgs e)
@@ -278,6 +320,33 @@ namespace BioImager
                         RecordSavedCapture(image.SourceFile);
                 }
             });
+        }
+
+        private async Task TakePyramidAsync()
+        {
+            if (!Microscope.HasDirectCamera)
+            {
+                MessageBox.Show(this, "A direct camera is required for a pyramidal image.",
+                    "Take Pyramidal Image", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            using var dialog = new CameraPyramidDialog(ImagingFolder, nameBox.Text, zarrCapture.Checked);
+            if (!dialog.Confirm(this))
+                return;
+
+            string destination = dialog.Destination;
+            string prefix = dialog.FilenamePrefix;
+            bool zarr = dialog.SaveAsZarr;
+            int levels = dialog.LevelCount;
+            int totalFields = Microscope.GetObjectivePyramidPlan().Take(levels).Sum(level => level.Grid.TileCount);
+            await RunAcquisitionAsync(async cancellationToken =>
+            {
+                var progress = CaptureProgress(totalFields, "fields", cancellationToken);
+                string? path = await Microscope.TakeObjectivePyramidAsync(destination, prefix, zarr, levels,
+                    progress, cancellationToken, CaptureFinalizationProgress(cancellationToken));
+                await OpenCapturedImageAsync(path, 0, zarr);
+            }, cancellable: true, saveAsZarr: zarr);
         }
 
         private async void stackBut_Click(object sender, EventArgs e) => await TakeZStackAsync();
@@ -330,7 +399,7 @@ namespace BioImager
             tiffCapture.Checked = !omeZarr;
             zarrCapture.Checked = omeZarr;
             pyramidCapture.Checked = pyramidal;
-            pyramidCapture.Text = omeZarr ? "Pyramidal OME-Zarr" : "Pyramidal OME-TIFF";
+            pyramidCapture.Text = omeZarr ? "Build reduced levels (OME-Zarr)" : "Build reduced levels (OME-TIFF)";
 
             var settings = Properties.Settings.Default;
             if (settings.CaptureAsOmeZarr == omeZarr && settings.CapturePyramidal == pyramidal)

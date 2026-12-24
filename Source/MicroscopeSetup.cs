@@ -19,9 +19,13 @@ namespace BioImager
     public partial class MicroscopeSetup : Form
     {
         public static BioImage simImage = null;
+        private readonly CheckBox[] oilObjectiveBoxes = new CheckBox[7];
+        private readonly CheckBox[] fluorescenceObjectiveBoxes = new CheckBox[7];
+
         public MicroscopeSetup()
         {
             InitializeComponent();
+            InitializeObjectiveFlags();
             if (!System.IO.Directory.Exists(Application.StartupPath + "//" + "Config"))
                 System.IO.Directory.CreateDirectory(Application.StartupPath + "//" + "Config");
             Objectives_Load();
@@ -34,86 +38,96 @@ namespace BioImager
                 simImage = BioImage.OpenFile(Properties.Settings.Default.SimulatedImage).Result;
             }
         }
+
+        private void InitializeObjectiveFlags()
+        {
+            Controls.Add(new Label
+            {
+                AutoSize = true,
+                ForeColor = Color.White,
+                Location = new Point(958, 9),
+                Text = "Oil / Dry"
+            });
+            Controls.Add(new Label
+            {
+                AutoSize = true,
+                ForeColor = Color.White,
+                Location = new Point(1020, 9),
+                Text = "Fluorescence"
+            });
+
+            TextBox[] names = { obj1Name, obj2Name, obj3Name, obj4Name, obj5Name, obj6Name, obj7Name };
+            components ??= new Container();
+            var toolTip = new ToolTip(components);
+            for (int i = 0; i < names.Length; i++)
+            {
+                int objectiveIndex = i;
+                oilObjectiveBoxes[i] = new CheckBox
+                {
+                    AutoSize = true,
+                    Location = new Point(978, names[i].Top + 3),
+                    Name = $"objective{i + 1}OilBox",
+                    Visible = i < Microscope.Objectives.List.Count
+                };
+                toolTip.SetToolTip(oilObjectiveBoxes[i], "Checked: oil immersion. Unchecked: dry objective.");
+                oilObjectiveBoxes[i].CheckedChanged += (_, _) =>
+                    Microscope.Objectives.List[objectiveIndex].IsOil = oilObjectiveBoxes[objectiveIndex].Checked;
+                Controls.Add(oilObjectiveBoxes[i]);
+
+                fluorescenceObjectiveBoxes[i] = new CheckBox
+                {
+                    AutoSize = true,
+                    Location = new Point(1052, names[i].Top + 3),
+                    Name = $"objective{i + 1}FluorescenceBox",
+                    Visible = i < Microscope.Objectives.List.Count
+                };
+                fluorescenceObjectiveBoxes[i].CheckedChanged += (_, _) =>
+                    Microscope.Objectives.List[objectiveIndex].IsFluorescence = fluorescenceObjectiveBoxes[objectiveIndex].Checked;
+                Controls.Add(fluorescenceObjectiveBoxes[i]);
+            }
+        }
+
+        private (TextBox Name, NumericUpDown Acquisition, NumericUpDown Locate, NumericUpDown LeftMove,
+            NumericUpDown RightMove, NumericUpDown Focus, NumericUpDown Width, NumericUpDown Height,
+            CheckBox Oil, CheckBox Fluorescence)[] ObjectiveRows() =>
+        [
+            (obj1Name, objectiveA1Box, objectiveL1Box, Obj1LMove, Obj1RMove, Obj1Focus, Obj1Width, Obj1Height, oilObjectiveBoxes[0], fluorescenceObjectiveBoxes[0]),
+            (obj2Name, objectiveA2Box, objectiveL2Box, Obj2LMove, Obj2RMove, Obj2Focus, Obj2Width, Obj2Height, oilObjectiveBoxes[1], fluorescenceObjectiveBoxes[1]),
+            (obj3Name, objectiveA3Box, objectiveL3Box, Obj3LMove, Obj3RMove, Obj3Focus, Obj3Width, Obj3Height, oilObjectiveBoxes[2], fluorescenceObjectiveBoxes[2]),
+            (obj4Name, objectiveA4Box, objectiveL4Box, Obj4LMove, Obj4RMove, Obj4Focus, Obj4Width, Obj4Height, oilObjectiveBoxes[3], fluorescenceObjectiveBoxes[3]),
+            (obj5Name, objectiveA5Box, objectiveL5Box, Obj5LMove, Obj5RMove, Obj5Focus, Obj5Width, Obj5Height, oilObjectiveBoxes[4], fluorescenceObjectiveBoxes[4]),
+            (obj6Name, objectiveA6Box, objectiveL6Box, Obj6LMove, Obj6RMove, Obj6Focus, Obj6Width, Obj6Height, oilObjectiveBoxes[5], fluorescenceObjectiveBoxes[5]),
+            (obj7Name, objectiveA7Box, objectiveL7Box, Obj7LMove, Obj7RMove, Obj7Focus, Obj7Width, Obj7Height, oilObjectiveBoxes[6], fluorescenceObjectiveBoxes[6])
+        ];
         private void Objectives_Load()
         {
-            string st = Application.StartupPath + "/Config/MicroscopeObjectives.json";
-            if (File.Exists(st))
+            string path = Application.StartupPath + "/Config/MicroscopeObjectives.json";
+            if (File.Exists(path))
             {
-                List<Objectives.Objective> list = JsonConvert.DeserializeObject<List<Objectives.Objective>>(File.ReadAllText(st));
-                if (list.Count == 0)
+                var saved = JsonConvert.DeserializeObject<List<Objectives.Objective>>(File.ReadAllText(path));
+                var rows = ObjectiveRows();
+                for (int i = 0; i < Math.Min(saved?.Count ?? 0, Microscope.Objectives.List.Count); i++)
                 {
-                    //We initialize with default values.
-                    UpdateObjectives();
+                    var objective = saved![i];
+                    var row = rows[i];
+                    if (!string.IsNullOrEmpty(objective.Name))
+                        row.Name.Text = objective.Name;
+                    row.Acquisition.Value = (decimal)objective.AcquisitionExposure;
+                    row.Locate.Value = (decimal)objective.LocateExposure;
+                    row.LeftMove.Value = (decimal)objective.MoveAmountL;
+                    row.RightMove.Value = (decimal)objective.MoveAmountR;
+                    row.Focus.Value = (decimal)objective.FocusMoveAmount;
+                    row.Width.Value = (decimal)objective.ViewWidth;
+                    row.Height.Value = (decimal)objective.ViewHeight;
+                    row.Oil.Checked = objective.IsOil;
+                    row.Fluorescence.Checked = objective.IsFluorescence;
                 }
-                objectiveA1Box.Value = (decimal)list[0].AcquisitionExposure;
-                objectiveA2Box.Value = (decimal)list[1].AcquisitionExposure;
-                objectiveA3Box.Value = (decimal)list[2].AcquisitionExposure;
-                objectiveA4Box.Value = (decimal)list[3].AcquisitionExposure;
-                objectiveA5Box.Value = (decimal)list[4].AcquisitionExposure;
-                objectiveA6Box.Value = (decimal)list[5].AcquisitionExposure;
-                if (Microscope.Objectives.List.Count == 7)
-                    objectiveA7Box.Value = (decimal)list[6].AcquisitionExposure;
-
-                objectiveL1Box.Value = (decimal)list[0].LocateExposure;
-                objectiveL2Box.Value = (decimal)list[1].LocateExposure;
-                objectiveL3Box.Value = (decimal)list[2].LocateExposure;
-                objectiveL4Box.Value = (decimal)list[3].LocateExposure;
-                objectiveL5Box.Value = (decimal)list[4].LocateExposure;
-                objectiveL6Box.Value = (decimal)list[5].LocateExposure;
-                if (Microscope.Objectives.List.Count == 7)
-                    objectiveL7Box.Value = (decimal)list[6].LocateExposure;
-
-                Obj1LMove.Value = (decimal)list[0].MoveAmountL;
-                Obj2LMove.Value = (decimal)list[1].MoveAmountL;
-                Obj3LMove.Value = (decimal)list[2].MoveAmountL;
-                Obj4LMove.Value = (decimal)list[3].MoveAmountL;
-                Obj5LMove.Value = (decimal)list[4].MoveAmountL;
-                Obj6LMove.Value = (decimal)list[5].MoveAmountL;
-                if (Microscope.Objectives.List.Count == 7)
-                    Obj7LMove.Value = (decimal)list[6].MoveAmountL;
-
-                Obj1RMove.Value = (decimal)list[0].MoveAmountR;
-                Obj2RMove.Value = (decimal)list[1].MoveAmountR;
-                Obj3RMove.Value = (decimal)list[2].MoveAmountR;
-                Obj4RMove.Value = (decimal)list[3].MoveAmountR;
-                Obj5RMove.Value = (decimal)list[4].MoveAmountR;
-                Obj6RMove.Value = (decimal)list[5].MoveAmountR;
-                if (Microscope.Objectives.List.Count == 7)
-                    Obj7RMove.Value = (decimal)list[6].MoveAmountR;
-
-                Obj1Focus.Value = (decimal)list[0].FocusMoveAmount;
-                Obj2Focus.Value = (decimal)list[1].FocusMoveAmount;
-                Obj3Focus.Value = (decimal)list[2].FocusMoveAmount;
-                Obj4Focus.Value = (decimal)list[3].FocusMoveAmount;
-                Obj5Focus.Value = (decimal)list[4].FocusMoveAmount;
-                Obj6Focus.Value = (decimal)list[5].FocusMoveAmount;
-                if (Microscope.Objectives.List.Count == 7)
-                    Obj7Focus.Value = (decimal)list[6].FocusMoveAmount;
-
-
-                Obj1Width.Value = (decimal)list[0].ViewWidth;
-                Obj2Width.Value = (decimal)list[1].ViewWidth;
-                Obj3Width.Value = (decimal)list[2].ViewWidth;
-                Obj4Width.Value = (decimal)list[3].ViewWidth;
-                Obj5Width.Value = (decimal)list[4].ViewWidth;
-                Obj6Width.Value = (decimal)list[5].ViewWidth;
-                if (Microscope.Objectives.List.Count == 7)
-                    Obj7Width.Value = (decimal)list[6].ViewWidth;
-
-                Obj1Height.Value = (decimal)list[0].ViewHeight;
-                Obj2Height.Value = (decimal)list[1].ViewHeight;
-                Obj3Height.Value = (decimal)list[2].ViewHeight;
-                Obj4Height.Value = (decimal)list[3].ViewHeight;
-                Obj5Height.Value = (decimal)list[4].ViewHeight;
-                Obj6Height.Value = (decimal)list[5].ViewHeight;
-                if (Microscope.Objectives.List.Count == 7)
-                    Obj7Height.Value = (decimal)list[6].ViewHeight;
             }
             UpdateObjectives();
             //If setup not run we run it.
-            if(Properties.Settings.Default.Setup)
+            if (Properties.Settings.Default.Setup)
             {
-                this.Show();
+                Show();
                 Properties.Settings.Default.Setup = false;
             }
         }
@@ -345,85 +359,31 @@ namespace BioImager
 
         private void UpdateObjectives()
         {
-
-            Microscope.Objectives.List[0].Name = obj1Name.Text;
-            Microscope.Objectives.List[1].Name = obj2Name.Text;
-            Microscope.Objectives.List[2].Name = obj3Name.Text;
-            Microscope.Objectives.List[3].Name = obj4Name.Text;
-            Microscope.Objectives.List[4].Name = obj5Name.Text;
-            Microscope.Objectives.List[5].Name = obj6Name.Text;
-            if (Microscope.Objectives.List.Count == 7)
-                Microscope.Objectives.List[6].Name = obj7Name.Text;
-
-            Microscope.Objectives.List[0].AcquisitionExposure = (double)objectiveA1Box.Value;
-            Microscope.Objectives.List[1].AcquisitionExposure = (double)objectiveA2Box.Value;
-            Microscope.Objectives.List[2].AcquisitionExposure = (double)objectiveA3Box.Value;
-            Microscope.Objectives.List[3].AcquisitionExposure = (double)objectiveA4Box.Value;
-            Microscope.Objectives.List[4].AcquisitionExposure = (double)objectiveA5Box.Value;
-            Microscope.Objectives.List[5].AcquisitionExposure = (double)objectiveA6Box.Value;
-
-            Microscope.Objectives.List[0].LocateExposure = (double)objectiveL1Box.Value;
-            Microscope.Objectives.List[1].LocateExposure = (double)objectiveL2Box.Value;
-            Microscope.Objectives.List[2].LocateExposure = (double)objectiveL3Box.Value;
-            Microscope.Objectives.List[3].LocateExposure = (double)objectiveL4Box.Value;
-            Microscope.Objectives.List[4].LocateExposure = (double)objectiveL5Box.Value;
-            Microscope.Objectives.List[5].LocateExposure = (double)objectiveL6Box.Value;
-            if (Microscope.Objectives.List.Count == 7)
-                Microscope.Objectives.List[6].LocateExposure = (double)objectiveL7Box.Value;
-
-            Microscope.Objectives.List[0].ViewWidth = (double)Obj1Width.Value;
-            Microscope.Objectives.List[1].ViewWidth = (double)Obj2Width.Value;
-            Microscope.Objectives.List[2].ViewWidth = (double)Obj3Width.Value;
-            Microscope.Objectives.List[3].ViewWidth = (double)Obj4Width.Value;
-            Microscope.Objectives.List[4].ViewWidth = (double)Obj5Width.Value;
-            Microscope.Objectives.List[5].ViewWidth = (double)Obj6Width.Value;
-            if (Microscope.Objectives.List.Count == 7)
-                Microscope.Objectives.List[6].ViewWidth = (double)Obj7Width.Value;
-
-            Microscope.Objectives.List[0].ViewHeight = (double)Obj1Height.Value;
-            Microscope.Objectives.List[1].ViewHeight = (double)Obj2Height.Value;
-            Microscope.Objectives.List[2].ViewHeight = (double)Obj3Height.Value;
-            Microscope.Objectives.List[3].ViewHeight = (double)Obj4Height.Value;
-            Microscope.Objectives.List[4].ViewHeight = (double)Obj5Height.Value;
-            Microscope.Objectives.List[5].ViewHeight = (double)Obj6Height.Value;
-            if (Microscope.Objectives.List.Count == 7)
-                Microscope.Objectives.List[6].ViewWidth = (double)Obj7Width.Value;
-
-            Microscope.Objectives.List[0].MoveAmountL = (double)Obj1LMove.Value;
-            Microscope.Objectives.List[1].MoveAmountL = (double)Obj2LMove.Value;
-            Microscope.Objectives.List[2].MoveAmountL = (double)Obj3LMove.Value;
-            Microscope.Objectives.List[3].MoveAmountL = (double)Obj4LMove.Value;
-            Microscope.Objectives.List[4].MoveAmountL = (double)Obj5LMove.Value;
-            Microscope.Objectives.List[5].MoveAmountL = (double)Obj6LMove.Value;
-            if (Microscope.Objectives.List.Count == 7)
-                Microscope.Objectives.List[5].MoveAmountL = (double)Obj6LMove.Value;
-
-            Microscope.Objectives.List[0].MoveAmountR = (double)Obj1RMove.Value;
-            Microscope.Objectives.List[1].MoveAmountR = (double)Obj2RMove.Value;
-            Microscope.Objectives.List[2].MoveAmountR = (double)Obj3RMove.Value;
-            Microscope.Objectives.List[3].MoveAmountR = (double)Obj4RMove.Value;
-            Microscope.Objectives.List[4].MoveAmountR = (double)Obj5RMove.Value;
-            Microscope.Objectives.List[5].MoveAmountR = (double)Obj6RMove.Value;
-            if (Microscope.Objectives.List.Count == 7)
-                Microscope.Objectives.List[5].MoveAmountR = (double)Obj6RMove.Value;
-
-            Microscope.Objectives.List[0].FocusMoveAmount = (double)Obj1Focus.Value;
-            Microscope.Objectives.List[1].FocusMoveAmount = (double)Obj2Focus.Value;
-            Microscope.Objectives.List[2].FocusMoveAmount = (double)Obj3Focus.Value;
-            Microscope.Objectives.List[3].FocusMoveAmount = (double)Obj4Focus.Value;
-            Microscope.Objectives.List[4].FocusMoveAmount = (double)Obj5Focus.Value;
-            Microscope.Objectives.List[5].FocusMoveAmount = (double)Obj6Focus.Value;
-            if (Microscope.Objectives.List.Count == 7)
-                Microscope.Objectives.List[6].FocusMoveAmount = (double)Obj7Focus.Value;
+            var rows = ObjectiveRows();
+            for (int i = 0; i < Microscope.Objectives.List.Count; i++)
+            {
+                var objective = Microscope.Objectives.List[i];
+                var row = rows[i];
+                objective.Name = row.Name.Text;
+                objective.AcquisitionExposure = (double)row.Acquisition.Value;
+                objective.LocateExposure = (double)row.Locate.Value;
+                objective.MoveAmountL = (double)row.LeftMove.Value;
+                objective.MoveAmountR = (double)row.RightMove.Value;
+                objective.FocusMoveAmount = (double)row.Focus.Value;
+                objective.ViewWidth = (double)row.Width.Value;
+                objective.ViewHeight = (double)row.Height.Value;
+                objective.IsOil = row.Oil.Checked;
+                objective.IsFluorescence = row.Fluorescence.Checked;
+            }
         }
         private void MicroscopeSetup_FormClosing(object sender, FormClosingEventArgs e)
         {
+            UpdateObjectives();
             string j = JsonConvert.SerializeObject(Microscope.Objectives.List, Formatting.None);
             System.IO.File.WriteAllText(Application.StartupPath + "/Config/MicroscopeObjectives.json", j);
             Properties.Settings.Default.Save();
             e.Cancel = true;
             this.Hide();
-            UpdateObjectives();
         }
 
         private async void setImageBut_Click(object sender, EventArgs e)

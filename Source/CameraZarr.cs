@@ -95,24 +95,27 @@ namespace BioImager
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase
         };
 
-        internal static IEnumerable<ResolutionLevelDescriptor> GetLevels(int width, int height, bool pyramidal)
+        internal static IEnumerable<ResolutionLevelDescriptor> GetLevels(int width, int height, bool pyramidal,
+            bool fullDepth = false)
         {
             yield return new ResolutionLevelDescriptor(width, height, 1);
             int levelWidth = width;
             int levelHeight = height;
-            for (int factor = 2; pyramidal && Math.Max(levelWidth, levelHeight) > ChunkSize; factor *= 2)
+            for (long factor = 2; pyramidal && Math.Max(levelWidth, levelHeight) > (fullDepth ? 1 : ChunkSize); factor *= 2)
             {
-                levelWidth = 1 + (width - 1) / factor;
-                levelHeight = 1 + (height - 1) / factor;
+                levelWidth = (int)(1 + (width - 1) / factor);
+                levelHeight = (int)(1 + (height - 1) / factor);
                 yield return new ResolutionLevelDescriptor(levelWidth, levelHeight, factor);
             }
         }
 
         internal static Task SaveAsync(string path, int planeCount, double zSpacing, bool pyramidal,
-            Func<int, BioImage> capture, IProgress<int>? progress, CancellationToken cancellationToken, bool synchronousCapture = false)
+            Func<int, BioImage> capture, IProgress<int>? progress, CancellationToken cancellationToken,
+            bool synchronousCapture = false, int? levelCount = null)
         {
             return SaveSeriesAsync(path, new CameraSeries(planeCount, 1, zSpacing, TimeSpan.Zero), pyramidal,
-                index => ValueTask.FromResult<BioImage?>(capture(index)), progress, cancellationToken, synchronousCapture: synchronousCapture);
+                index => ValueTask.FromResult<BioImage?>(capture(index)), progress, cancellationToken,
+                synchronousCapture: synchronousCapture, levelCount: levelCount);
         }
 
         internal static async Task RebuildPyramidAsync(CameraZarrPreview source, string path,
@@ -319,11 +322,13 @@ namespace BioImager
         internal static Task<CameraCaptureInfo?> SaveSeriesAsync(string path, CameraSeries series, bool pyramidal,
             Func<int, ValueTask<BioImage?>> capture, IProgress<int>? progress, CancellationToken cancellationToken,
             IProgress<(string Message, long Completed, long? Total)>? finalizationProgress = null,
-            bool synchronousCapture = false, Action<CameraSeriesCheckpoint.PendingCapture>? pendingStackReady = null)
+            bool synchronousCapture = false, Action<CameraSeriesCheckpoint.PendingCapture>? pendingStackReady = null,
+            int? levelCount = null)
         {
             return SaveCaptureAsync(path, series, null, pyramidal, capture, progress, cancellationToken,
                 finalizationProgress: finalizationProgress, synchronousCapture: synchronousCapture,
-                recordCheckpoints: series.IsTimeLapse || series.IsZStack, pendingStackReady: pendingStackReady);
+                recordCheckpoints: series.IsTimeLapse || series.IsZStack, pendingStackReady: pendingStackReady,
+                levelCount: levelCount);
         }
 
         internal static Task<CameraCaptureInfo?> SaveMosaicAsync(string path, CameraMosaicPlan plan, bool pyramidal,
@@ -446,10 +451,13 @@ namespace BioImager
             int copiedFields = 0, IProgress<(string Message, long Completed, long? Total)>? finalizationProgress = null,
             bool synchronousCapture = false, CameraMosaicRoiData? editableRois = null,
             bool recordCheckpoints = false, NativePyramidCopy? nativePyramid = null, bool recordMosaicRecovery = false,
-            CameraMosaicRecovery.Recorder? mosaicRecovery = null, Action<CameraSeriesCheckpoint.PendingCapture>? pendingStackReady = null)
+            CameraMosaicRecovery.Recorder? mosaicRecovery = null, Action<CameraSeriesCheckpoint.PendingCapture>? pendingStackReady = null,
+            int? levelCount = null)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(series.SizeZ);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(series.SizeT);
+            if (levelCount is < 2)
+                throw new ArgumentOutOfRangeException(nameof(levelCount), "A pyramid needs at least two levels.");
             CameraScanGrid? grid = plan?.Grid;
             int captureCount = grid?.TileCount ?? series.CaptureCount;
             cancellationToken.ThrowIfCancellationRequested();
@@ -568,7 +576,10 @@ namespace BioImager
                                 ChunkY = ChunkSize
                             };
                             levels.AddRange(nativePyramid?.ArrayLevels(mosaicWidth, mosaicHeight) ??
-                                GetLevels(mosaicWidth, mosaicHeight, pyramidal));
+                                GetLevels(mosaicWidth, mosaicHeight, pyramidal, fullDepth: levelCount.HasValue)
+                                    .Take(levelCount ?? int.MaxValue));
+                            if (levelCount is int requested && levels.Count != requested)
+                                throw new InvalidOperationException("The camera image is too small for the requested pyramid levels.");
                             Task<OmeZarrWriter> CreateWriter() => OmeZarrWriter.CreateAsync(stagingPath, descriptor, levels, cancellationToken);
                             writer = synchronousCapture
                                 ? Task.Run(CreateWriter, cancellationToken).GetAwaiter().GetResult()
@@ -975,7 +986,8 @@ namespace BioImager
                 ChunkX = ChunkSize,
                 ChunkY = ChunkSize
             };
-            var levels = GetLevels(header.Width, header.Height, header.ReducedLevels > 0).ToList();
+            var levels = GetLevels(header.Width, header.Height, header.ReducedLevels > 0, fullDepth: true)
+                .Take(header.ReducedLevels + 1).ToList();
             if (levels.Count != header.ReducedLevels + 1)
                 throw new InvalidDataException("The Zarr checkpoint does not match the capture pyramid layout.");
             return (descriptor, levels);

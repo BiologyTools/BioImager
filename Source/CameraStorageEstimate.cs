@@ -77,22 +77,29 @@ namespace BioImager
             }
         }
 
-        internal static decimal ForSeries(CameraFrameSize camera, long frames, bool omeZarr, bool pyramidal)
+        internal static decimal ForSeries(CameraFrameSize camera, long frames, bool omeZarr, bool pyramidal,
+            int? levelCount = null)
         {
             ValidateFrameSize(camera);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frames);
+            if (levelCount is < 2)
+                throw new ArgumentOutOfRangeException(nameof(levelCount), "A pyramid needs at least two levels.");
 
             int width = camera.Width;
             int height = camera.Height;
             decimal pixels;
             if (omeZarr)
             {
-                pixels = CameraZarr.GetLevels(width, height, pyramidal)
+                pixels = CameraZarr.GetLevels(width, height, pyramidal, fullDepth: levelCount.HasValue)
+                    .Take(levelCount ?? int.MaxValue)
                     .Sum(level => (decimal)ZarrChunkedPixels(level.SizeX, level.SizeY));
             }
             else
             {
-                var reduced = pyramidal ? CameraTiff.GetReducedSizes(width, height).ToArray() : [];
+                var reduced = pyramidal
+                    ? CameraTiff.GetReducedSizes(width, height, fullDepth: levelCount.HasValue)
+                        .Take(levelCount is int count ? count - 1 : int.MaxValue).ToArray()
+                    : [];
                 pixels = reduced.Length == 0 ? (decimal)width * height
                     : CameraTiff.TiledPixels(width, height)
                         + reduced.Sum(level => (decimal)CameraTiff.TiledPixels(level.Width, level.Height));

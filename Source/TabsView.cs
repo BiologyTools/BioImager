@@ -139,6 +139,29 @@ namespace BioImager
             AddTab(b, includeAssociatedImages: true, includeInStageViewer: true);
         }
 
+        internal void AddRegisteredImageTabs(IReadOnlyList<BioImage> snapshot)
+        {
+            if (IsDisposed || Disposing || !IsHandleCreated)
+                return;
+            if (InvokeRequired)
+            {
+                Invoke((MethodInvoker)(() => AddRegisteredImageTabs(snapshot)));
+                return;
+            }
+            // A queued registry snapshot can outlive Remove Image. Check ownership
+            // on the UI thread, immediately before creating its tab.
+            var displayed = new HashSet<BioImage>(tabControl.TabPages.Cast<TabPage>()
+                .SelectMany(page => page.Controls.OfType<ImageView>())
+                .SelectMany(view => view.Images));
+            foreach (BioImage image in snapshot)
+            {
+                if (displayed.Contains(image) || !BioLib.Images.images.Contains(image) || HasTab(image))
+                    continue;
+                AddTab(image);
+                displayed.Add(image);
+            }
+        }
+
         internal void AddTab(BioImage b, bool includeAssociatedImages, bool includeInStageViewer)
         {
             if (b == null)
@@ -178,6 +201,7 @@ namespace BioImager
                 return;
             }
             var target = EnsureSharedViewer();
+            target.MarkCapturedStageImage(image);
             if (!target.Images.Contains(image))
                 target.AddImage(image);
             Images.AddImage(image);
@@ -247,6 +271,42 @@ namespace BioImager
         internal bool IsSharedOpenedFile(ImageView viewer, BioImage image) =>
             openedFilesInViewer.Contains(image) &&
             ReferenceEquals(captureViewerTab?.Controls.Count > 0 ? captureViewerTab.Controls[0] : null, viewer);
+
+        internal ImageView? FindOpenedImageOwner(ImageView viewer, BioImage image)
+        {
+            if (!IsSharedOpenedFile(viewer, image))
+                return null;
+            foreach (TabPage page in tabControl.TabPages)
+            {
+                if (ReferenceEquals(page, captureViewerTab) ||
+                    page.Controls.Count == 0 || page.Controls[0] is not ImageView owner)
+                    continue;
+                if (owner.Images.Contains(image))
+                    return owner;
+            }
+            return null;
+        }
+
+        internal void CloseEmptyImageTab(ImageView viewer)
+        {
+            if (viewer.Images.Count != 0 || IsDisposed || Disposing || !IsHandleCreated)
+                return;
+            BeginInvoke((MethodInvoker)(() =>
+            {
+                if (IsDisposed || Disposing || viewer.IsDisposed || viewer.Images.Count != 0)
+                    return;
+                foreach (TabPage page in tabControl.TabPages)
+                {
+                    if (ReferenceEquals(page, captureViewerTab) || page.Controls.Count == 0 ||
+                        !ReferenceEquals(page.Controls[0], viewer))
+                        continue;
+                    tabControl.TabPages.Remove(page);
+                    viewer.Dispose();
+                    page.Dispose();
+                    return;
+                }
+            }));
+        }
 
         internal void ForgetSharedOpenedFile(ImageView viewer, BioImage image)
         {
@@ -1820,13 +1880,6 @@ namespace BioImager
         private void lightToolToolStripMenuItem_Click(object sender, EventArgs e)
         {
             App.lightTool.Show();
-        }
-
-        private void savePyramidalToolStripMenuItem_Click(object sender, EventArgs e)
-        {
-            if (saveOMEFileDialog.ShowDialog() != DialogResult.OK)
-                return;
-            BioImage.SaveOMEPyramidal(App.viewer.Images.ToArray(), saveOMEFileDialog.FileName, NetVips.Enums.ForeignTiffCompression.None, 0);
         }
 
         private void findFocusToolStripMenuItem_Click(object sender, EventArgs e)

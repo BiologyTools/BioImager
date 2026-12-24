@@ -650,21 +650,21 @@ namespace BioImager
 
         public void ToolMove(PointD e, MouseButtons buts, PointD panDelta)
         {
-            if (App.viewer == null)
+            if (App.viewer == null || currentTool == null)
                 return;
-            if (ImageView.SelectedImage == null)
-                return;
-            PointD p = ImageView.SelectedImage.isPyramidal ? e : ImageView.SelectedImage.ToImageSpace(e);
-            PointD roiPoint = GetAnnotationPoint(e);
-            if (Tools.currentTool.type == Tools.Tool.Type.pan && (buts.HasFlag(MouseButtons.Left) || buts.HasFlag(MouseButtons.Middle)))
+            if (currentTool.type == Tool.Type.pan &&
+                (buts.HasFlag(MouseButtons.Left) || buts.HasFlag(MouseButtons.Middle)))
             {
                 if (panDelta.X == 0 && panDelta.Y == 0)
                     return;
                 if (App.viewer.StageCanvasMode)
                 {
                     App.viewer.PanStageCanvas(panDelta);
+                    return;
                 }
-                else if (ImageView.SelectedImage.isPyramidal)
+                if (ImageView.SelectedImage == null)
+                    return;
+                if (ImageView.SelectedImage.isPyramidal)
                 {
                     App.viewer.PyramidalOrigin = new PointD(
                         App.viewer.PyramidalOrigin.X - panDelta.X,
@@ -679,6 +679,10 @@ namespace BioImager
                 }
                 return;
             }
+            if (ImageView.SelectedImage == null)
+                return;
+            PointD p = ImageView.SelectedImage.isPyramidal ? e : ImageView.SelectedImage.ToImageSpace(e);
+            PointD roiPoint = GetAnnotationPoint(e);
             
             if (currentTool.type == Tool.Type.line && ImageView.down)
             {

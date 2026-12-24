@@ -42,11 +42,13 @@ namespace BioImager
 
         private PointD stageCenter = new(0, 0);
         private double stageUnitsPerPixel = 1;
+        private bool stageViewportInitialized;
         private System.Windows.Forms.Timer? stageViewTimer;
         private ToolStripMenuItem? fitAllStageImagesMenu;
         private RectangleD? drawnStageView;
         private BioImage? stageOverlayImage;
         private readonly Dictionary<BioImage, Drawing.Bitmap> stageRasters = new();
+        private readonly HashSet<BioImage> capturedStageImages = new();
         private readonly Dictionary<BioImage, Drawing.Bitmap> stageRasterPreviews = new();
         private readonly Dictionary<BioImage, StageCziRenderKey> stageCziRasterContents = new();
         private readonly Dictionary<BioImage, StageCziRenderKey> pendingStageCziRasters = new();
@@ -145,6 +147,15 @@ namespace BioImager
         private static bool HasStagePosition(double x, double y) =>
             double.IsFinite(x) && double.IsFinite(y) && (x != 0 || y != 0);
 
+        internal void MarkCapturedStageImage(BioImage image) => capturedStageImages.Add(image);
+
+        private bool HasKnownStagePosition(BioImage image)
+        {
+            PointD origin = StageOrigin(image);
+            return double.IsFinite(origin.X) && double.IsFinite(origin.Y) &&
+                (capturedStageImages.Contains(image) || HasStagePosition(origin.X, origin.Y));
+        }
+
         private BioImage[] StageImagesForDisplay()
         {
             BioImage[] visible = Images.Where(IsLayerEnabled).ToArray();
@@ -152,18 +163,10 @@ namespace BioImager
             // Files without stage coordinates share the default (0, 0). Drawing all
             // of them there makes their rectangles overlap and look like missing tiles.
             BioImage? selected = OverviewSelectedImage;
-            if (selected != null && visible.Contains(selected))
-            {
-                PointD selectedOrigin = StageOrigin(selected);
-                if (!HasStagePosition(selectedOrigin.X, selectedOrigin.Y))
-                    return new[] { selected };
-            }
+            if (selected != null && visible.Contains(selected) && !HasKnownStagePosition(selected))
+                return new[] { selected };
 
-            BioImage[] positioned = visible.Where(image =>
-            {
-                PointD origin = StageOrigin(image);
-                return HasStagePosition(origin.X, origin.Y);
-            }).ToArray();
+            BioImage[] positioned = visible.Where(HasKnownStagePosition).ToArray();
             return positioned.Length > 0 ? positioned : visible.Take(1).ToArray();
         }
 
@@ -258,6 +261,7 @@ namespace BioImager
             stageCenter = new PointD((minX + maxX) / 2, (minY + maxY) / 2);
             stageUnitsPerPixel = Math.Clamp(Math.Max((maxX - minX) / Math.Max(1, ViewWidth),
                 (maxY - minY) / Math.Max(1, ViewHeight)) * 1.05, 1e-9, 1e12);
+            stageViewportInitialized = true;
             UpdateView(false);
         }
 
@@ -272,6 +276,7 @@ namespace BioImager
             stageCenter = new PointD(bounds.X + bounds.W / 2, bounds.Y + bounds.H / 2);
             stageUnitsPerPixel = Math.Clamp(Math.Max(bounds.W / Math.Max(1, ViewWidth),
                 bounds.H / Math.Max(1, ViewHeight)) * 1.05, 1e-9, 1e12);
+            stageViewportInitialized = true;
             UpdateView(false);
         }
 
@@ -279,6 +284,7 @@ namespace BioImager
         {
             if (!StageCanvasMode) return;
             stageCenter = new PointD(stageCenter.X - delta.X, stageCenter.Y - delta.Y);
+            stageViewportInitialized = true;
             UpdateView(false);
         }
 
@@ -288,6 +294,7 @@ namespace BioImager
             stageUnitsPerPixel = Math.Clamp(stageUnitsPerPixel / factor, 1e-9, 1e12);
             stageCenter = new PointD(anchor.X + (ViewWidth / 2.0 - x) * stageUnitsPerPixel,
                 anchor.Y + (ViewHeight / 2.0 - y) * stageUnitsPerPixel);
+            stageViewportInitialized = true;
             UpdateView(false);
         }
 
@@ -295,6 +302,7 @@ namespace BioImager
         {
             UpdateRenderSurfaceMode();
             int version = ++stageRasterVersion;
+            capturedStageImages.RemoveWhere(image => !Images.Contains(image));
             foreach (BioImage image in stageRasters.Keys.ToArray())
             {
                 bool keepCzi = Images.Contains(image) && CanRenderWholeCzi(image) &&
@@ -522,6 +530,29 @@ namespace BioImager
 
         private void DrawStageCanvas(Drawing.Graphics graphics)
         {
+            RectangleD? stageView = null;
+            if (ShowStage)
+            {
+                try
+                {
+                    RectangleD current = Microscope.GetViewRectangle(false);
+                    if (ValidStageView(current))
+                    {
+                        stageView = current;
+                        if (!stageViewportInitialized && Images.Count == 0 && ViewWidth > 1 && ViewHeight > 1)
+                        {
+                            stageCenter = new PointD(current.X + current.W / 2, current.Y + current.H / 2);
+                            stageUnitsPerPixel = Math.Clamp(Math.Max(current.W / ViewWidth,
+                                current.H / ViewHeight) * 1.1, 1e-9, 1e12);
+                            stageViewportInitialized = true;
+                        }
+                    }
+                }
+                catch (Exception error)
+                {
+                    System.Diagnostics.Trace.WriteLine($"Could not read the stage outline: {error.Message}");
+                }
+            }
             graphics.Clear(Drawing.Color.FromArgb(92, 119, 150));
             graphics.SetClip(viewpanel.ClientRectangle);
             BioImage[] displayedImages = StageImagesForDisplay();
@@ -553,31 +584,22 @@ namespace BioImager
                 else if (UsesSlideRenderer(image))
                     DrawStageTiles(graphics, image, bounds);
             }
-            if (SelectedImage is { } selected && displayedImages.Contains(selected))
+            using (var outline = new Drawing.Pen(Drawing.Color.Yellow, 2))
             {
-                Drawing.RectangleF destination = StageScreenRect(StageBounds(selected));
-                using var outline = new Drawing.Pen(Drawing.Color.DodgerBlue, 2);
-                graphics.DrawRectangle(outline, destination.X, destination.Y,
-                    destination.Width, destination.Height);
+                foreach (BioImage selected in displayedImages.Where(image => image.selected))
+                {
+                    Drawing.RectangleF destination = StageScreenRect(StageBounds(selected));
+                    graphics.DrawRectangle(outline, destination.X, destination.Y,
+                        destination.Width, destination.Height);
+                }
             }
-            if (ShowStage)
+            if (stageView is { } stage)
             {
-                try
-                {
-                    RectangleD stage = Microscope.GetViewRectangle(false);
-                    if (ValidStageView(stage))
-                    {
-                        Drawing.RectangleF rectangle = StageScreenRect(stage);
-                        using var stageOutline = new Drawing.Pen(Drawing.Color.Red, 2);
-                        graphics.DrawRectangle(stageOutline, rectangle.X, rectangle.Y,
-                            rectangle.Width, rectangle.Height);
-                        drawnStageView = stage;
-                    }
-                }
-                catch (Exception error)
-                {
-                    System.Diagnostics.Trace.WriteLine($"Could not draw stage outline: {error.Message}");
-                }
+                Drawing.RectangleF rectangle = StageScreenRect(stage);
+                using var stageOutline = new Drawing.Pen(Drawing.Color.Red, 2);
+                graphics.DrawRectangle(stageOutline, rectangle.X, rectangle.Y,
+                    rectangle.Width, rectangle.Height);
+                drawnStageView = stage;
             }
             try { DrawOverlay(graphics); }
             finally { stageOverlayImage = null; }
@@ -854,6 +876,7 @@ namespace BioImager
             foreach (Drawing.Bitmap bitmap in stageTiles.Values) bitmap.Dispose();
             stageTiles.Clear();
             stagePlaneOrigins.Clear();
+            capturedStageImages.Clear();
             pendingStageTiles.Clear();
         }
     }

@@ -95,6 +95,7 @@ namespace BioImager
             saveSeriesToolStripMenuItem = new ToolStripMenuItem();
             saveQuPathProjectToolStripMenuItem = new ToolStripMenuItem();
             savePyramidalToolStripMenuItem = new ToolStripMenuItem();
+            saveZarrToolStripMenuItem = new ToolStripMenuItem();
             saveNumPyToolStripMenuItem = new ToolStripMenuItem();
             sepToolStripMenuItem3 = new ToolStripSeparator();
             imagesToStackToolStripMenuItem = new ToolStripMenuItem();
@@ -449,7 +450,7 @@ namespace BioImager
             // 
             // fileToolStripMenuItem
             // 
-            fileToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { openToolStripMenuItem, uriMenuItem, openRecentToolStripMenuItem, openOMEToolStripMenuItem, openOMESeriesToolStripMenuItem, openQuPathProjectToolStripMenuItem, zarrMenuItem, openSeriesToolStripMenuItem, sepToolStripMenuItem1, addImagesToTabToolStripMenuItem, addImagesOMEToolStripMenuItem, sepToolStripMenuItem2, saveToolStripMenuItem, saveOMEToolStripMenuItem, saveTabToolStripMenuItem, saveTabTiffToolStripMenuItem, saveSeriesToolStripMenuItem, saveQuPathProjectToolStripMenuItem, savePyramidalToolStripMenuItem, saveNumPyToolStripMenuItem, sepToolStripMenuItem3, imagesToStackToolStripMenuItem, newTabViewToolStripMenuItem, nodeViewToolStripMenuItem, clearRecentToolStripMenuItem });
+            fileToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { openToolStripMenuItem, uriMenuItem, openRecentToolStripMenuItem, openOMEToolStripMenuItem, openOMESeriesToolStripMenuItem, openQuPathProjectToolStripMenuItem, zarrMenuItem, openSeriesToolStripMenuItem, sepToolStripMenuItem1, addImagesToTabToolStripMenuItem, addImagesOMEToolStripMenuItem, sepToolStripMenuItem2, saveToolStripMenuItem, saveOMEToolStripMenuItem, saveTabToolStripMenuItem, saveTabTiffToolStripMenuItem, saveSeriesToolStripMenuItem, saveQuPathProjectToolStripMenuItem, savePyramidalToolStripMenuItem, saveZarrToolStripMenuItem, saveNumPyToolStripMenuItem, sepToolStripMenuItem3, imagesToStackToolStripMenuItem, newTabViewToolStripMenuItem, clearRecentToolStripMenuItem });
             fileToolStripMenuItem.Name = "fileToolStripMenuItem";
             fileToolStripMenuItem.Size = new Size(37, 20);
             fileToolStripMenuItem.Text = "File";
@@ -580,8 +581,15 @@ namespace BioImager
             // 
             savePyramidalToolStripMenuItem.Name = "savePyramidalToolStripMenuItem";
             savePyramidalToolStripMenuItem.Size = new Size(204, 22);
-            savePyramidalToolStripMenuItem.Text = "Save Pyramidal";
+            savePyramidalToolStripMenuItem.Text = "Save Pyramidal OME-TIFF";
             savePyramidalToolStripMenuItem.Click += savePyramidalToolStripMenuItem_Click;
+            // 
+            // saveZarrToolStripMenuItem
+            // 
+            saveZarrToolStripMenuItem.Name = "saveZarrToolStripMenuItem";
+            saveZarrToolStripMenuItem.Size = new Size(204, 22);
+            saveZarrToolStripMenuItem.Text = "Save Zarr";
+            saveZarrToolStripMenuItem.Click += saveZarrToolStripMenuItem_Click;
             // 
             // saveNumPyToolStripMenuItem
             // 
@@ -970,6 +978,7 @@ namespace BioImager
         private ToolStripMenuItem saveSeriesToolStripMenuItem;
         private ToolStripMenuItem saveQuPathProjectToolStripMenuItem;
         private ToolStripMenuItem savePyramidalToolStripMenuItem;
+        private ToolStripMenuItem saveZarrToolStripMenuItem;
         private ToolStripMenuItem saveNumPyToolStripMenuItem;
         private ToolStripSeparator sepToolStripMenuItem3;
         private ToolStripMenuItem imagesToStackToolStripMenuItem;

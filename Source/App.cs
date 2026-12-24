@@ -44,13 +44,7 @@ namespace BioImager
                 if (tabs == null)
                     continue;
 
-                foreach (var item in images)
-                {
-                    if (tabs.HasTab(item))
-                        continue;
-                    else
-                        tabs.AddTab(item);
-                }
+                tabs.AddRegisteredImageTabs(images);
             } while (true);
         }
 

@@ -11,6 +11,18 @@ namespace BioImager
         internal sealed class NativePyramidCopy(CameraSeriesPreview source, CameraPyramidResolution[] levels, bool reverseZ,
             PyramidGrid[]? zarrGrids = null)
         {
+            private CameraSeriesPreview[]? acquiredLevelSources;
+
+            internal static NativePyramidCopy FromAcquiredObjectives(CameraSeriesPreview[] coarseToFine,
+                CameraPyramidResolution[] fineToCoarse)
+            {
+                if (coarseToFine.Length != fineToCoarse.Length - 1 || coarseToFine.Length == 0)
+                    throw new ArgumentException("Each reduced pyramid level needs one acquired image.");
+                var copy = new NativePyramidCopy(coarseToFine[0], fineToCoarse, reverseZ: false);
+                copy.acquiredLevelSources = coarseToFine.Reverse().ToArray();
+                return copy;
+            }
+
             internal bool PreserveLabelLevels => zarrGrids != null;
             internal CameraExportTimeRange? TimeRange { get; set; }
             internal Point3D ImageOrigin(Point3D fallback) => source.ExportImageOrigin(fallback);
@@ -20,7 +32,7 @@ namespace BioImager
                 if (levels[0].RasterSize != new Size(width, height))
                     throw new InvalidDataException("The saved pyramid does not match the output raster.");
                 return levels.Select(level => new ResolutionLevelDescriptor(level.RasterSize.Width, level.RasterSize.Height,
-                    level.DownsampleX));
+                    level.DownsampleX, level.DownsampleY));
             }
 
             internal double AxisScale(int index, bool calibrated, bool x)
@@ -70,14 +82,18 @@ namespace BioImager
                 CancellationToken cancellationToken, CameraExportTimeRange? timeRange = null)
             {
                 var range = CameraExportTimeRange.Resolve(timeRange, source.SizeT);
-                var checksums = source.ReadPyramidChecksumLevels();
+                var checksums = acquiredLevelSources == null ? source.ReadPyramidChecksumLevels() : null;
                 long pixels = levels.Skip(1).Sum(level => (long)level.RasterSize.Width * level.RasterSize.Height);
                 string format = source is CameraTiffPreview ? "TIFF" : "Zarr";
                 progress.Begin($"Copying {format} pyramid pixels", checked(pixels * range.Count * source.SizeZ * source.Channels.Count));
                 var tile = new byte[ChunkSize * ChunkSize * outputLayout.SampleBytes];
-                await using var reader = source.CreateReader();
                 for (int level = 1; level < levels.Length; level++)
                 {
+                    var levelSource = acquiredLevelSources?[level - 1] ?? source;
+                    if (levelSource.ImageSize != levels[level].RasterSize || levelSource.SizeZ != source.SizeZ ||
+                        levelSource.SizeT != source.SizeT || levelSource.Channels.Count != source.Channels.Count)
+                        throw new InvalidDataException($"The acquired image for pyramid level {level} has incompatible dimensions or channels.");
+                    await using var reader = levelSource.CreateReader();
                     var size = levels[level].RasterSize;
                     var saved = checksums?[level - 1];
                     if (saved != null && (saved.Width != size.Width || saved.Height != size.Height))
@@ -95,7 +111,8 @@ namespace BioImager
                             throw new InvalidDataException($"{error} The saved pyramid checksum is missing or invalid.");
                         using var hash = expected == null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                         int outputZ = reverseZ ? source.SizeZ - 1 - z : z;
-                        await CopyReviewedPlaneAsync(writer, reader.ReadPyramidRowsAsync(level, z, c, sourceT, cancellationToken),
+                        await CopyReviewedPlaneAsync(writer, reader.ReadPyramidRowsAsync(acquiredLevelSources == null ? level : 0,
+                                z, c, sourceT, cancellationToken),
                             size, outputLayout, tile, (level, outputZ, c, t), hash, progress, error, cancellationToken).ConfigureAwait(false);
                         if (hash != null && !CameraPixelChecksum.Matches(hash, expected))
                             throw new InvalidDataException($"{error} The reduced plane failed its saved pixel checksum.");

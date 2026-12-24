@@ -531,8 +531,6 @@ namespace BioImager.ML
             return a + (b - a) * t;
         }
 
-        // Implement GetPixel and SetPixel methods based on how Gdk.Pixbuf manages pixel data
-
         public static void Initialize()
         {
             string st = System.IO.Path.GetDirectoryName(Environment.ProcessPath);
