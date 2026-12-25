@@ -1,13 +1,18 @@
 using BioLib;
 using AForge;
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using ZarrNET.Core.Helpers;
 using ZarrNET.Core.Nodes;
+using ZarrNET.Core.OmeZarr.Nodes;
 
 namespace BioImager
 {
     internal static class ZarrChannelView
     {
         private const int HistogramSampleSide = 1024;
+        private static readonly ConditionalWeakTable<BioImage,
+            ConcurrentDictionary<(int Z, int C, int T), Lazy<Task<int>>>> displayMaximums = new();
 
         internal static void InitializeChannels(BioImage image)
         {
@@ -40,26 +45,119 @@ namespace BioImager
             bool sixteenBit = level.DataType.Equals("uint16", StringComparison.OrdinalIgnoreCase);
             if (!sixteenBit && !level.DataType.Equals("uint8", StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException($"Zarr RGB display does not support {level.DataType}.");
+            int bytesPerSample = sixteenBit ? 2 : 1;
             for (int color = 0; color < 3; color++)
             {
                 if (channels[color] < 0)
                     continue;
                 var plane = await level.ReadTileAsync(x, y, readWidth, readHeight,
                     z: coordinate.Z, c: channels[color], t: coordinate.T).ConfigureAwait(false);
-                int bytesPerSample = sixteenBit ? 2 : 1;
-                if (plane?.Data == null || plane.Data.Length < checked(readWidth * readHeight * bytesPerSample))
+                if (plane?.Data == null)
                     throw new InvalidDataException("The Zarr channel tile is incomplete.");
+                var (sourceWidth, sourceHeight) = GetSpatialDimensions(plane, readWidth, readHeight);
+                if (sourceWidth < readWidth || sourceHeight < readHeight ||
+                    plane.Data.Length < checked(sourceWidth * sourceHeight * bytesPerSample))
+                    throw new InvalidDataException("The Zarr channel tile does not match its spatial dimensions.");
+                int displayMaximum = sixteenBit
+                    ? await GetDisplayMaximumAsync(image, levels, coordinate, channels[color]).ConfigureAwait(false)
+                    : byte.MaxValue;
                 for (int row = 0; row < readHeight; row++)
                 for (int col = 0; col < readWidth; col++)
                 {
-                    int source = (row * readWidth + col) * bytesPerSample;
-                    result[(row * width + col) * 4 + color] = plane.Data[source + (sixteenBit ? 1 : 0)];
+                    int source = (row * sourceWidth + col) * bytesPerSample;
+                    int value = sixteenBit ? plane.Data[source] | plane.Data[source + 1] << 8 : plane.Data[source];
+                    result[(row * width + col) * 4 + color] = sixteenBit
+                        ? (byte)Math.Clamp((long)value * 255 / displayMaximum, 0, 255)
+                        : (byte)value;
                 }
             }
             for (int row = 0; row < readHeight; row++)
             for (int col = 0; col < readWidth; col++)
                 result[(row * width + col) * 4 + 3] = 255;
             return result;
+        }
+
+        private static (int Width, int Height) GetSpatialDimensions(RegionResult plane,
+            int fallbackWidth, int fallbackHeight)
+        {
+            int sourceWidth = fallbackWidth, sourceHeight = fallbackHeight;
+            if (plane.Shape is { Length: >= 2 })
+            {
+                if (plane.Axes != null && plane.Axes.Length == plane.Shape.Length)
+                {
+                    for (int axis = 0; axis < plane.Axes.Length; axis++)
+                    {
+                        if (string.Equals(plane.Axes[axis].Name, "x", StringComparison.OrdinalIgnoreCase))
+                            sourceWidth = checked((int)plane.Shape[axis]);
+                        else if (string.Equals(plane.Axes[axis].Name, "y", StringComparison.OrdinalIgnoreCase))
+                            sourceHeight = checked((int)plane.Shape[axis]);
+                    }
+                }
+                else
+                {
+                    sourceWidth = checked((int)plane.Shape[^1]);
+                    sourceHeight = checked((int)plane.Shape[^2]);
+                }
+            }
+            return (sourceWidth, sourceHeight);
+        }
+
+        private static async Task<int> GetDisplayMaximumAsync(BioImage image,
+            IReadOnlyList<ResolutionLevelNode> levels, ZCT coordinate, int channel)
+        {
+            if (image.ZarrDisplayMax > image.ZarrDisplayMin && image.ZarrDisplayMax < ushort.MaxValue)
+                return image.ZarrDisplayMax;
+
+            var key = (coordinate.Z, channel, coordinate.T);
+            var values = displayMaximums.GetOrCreateValue(image);
+            var lazy = values.GetOrAdd(key, _ => new Lazy<Task<int>>(() => SampleDisplayMaximumAsync(
+                levels, coordinate, channel), LazyThreadSafetyMode.ExecutionAndPublication));
+            try { return await lazy.Value.ConfigureAwait(false); }
+            catch
+            {
+                values.TryRemove(new KeyValuePair<(int Z, int C, int T), Lazy<Task<int>>>(key, lazy));
+                throw;
+            }
+        }
+
+        private static async Task<int> SampleDisplayMaximumAsync(IReadOnlyList<ResolutionLevelNode> levels,
+            ZCT coordinate, int channel)
+        {
+            ResolutionLevelNode level = SelectHistogramLevel(levels);
+            int axisX = Array.FindIndex(level.EffectiveAxes,
+                axis => string.Equals(axis.Name, "x", StringComparison.OrdinalIgnoreCase));
+            int axisY = Array.FindIndex(level.EffectiveAxes,
+                axis => string.Equals(axis.Name, "y", StringComparison.OrdinalIgnoreCase));
+            if (axisX < 0 || axisY < 0)
+                throw new InvalidDataException("The Zarr display sample has no X or Y axis.");
+            int imageWidth = checked((int)level.Shape[axisX]);
+            int imageHeight = checked((int)level.Shape[axisY]);
+            int width = Math.Min(imageWidth, HistogramSampleSide);
+            int height = Math.Min(imageHeight, HistogramSampleSide);
+            var plane = await level.ReadTileAsync((imageWidth - width) / 2, (imageHeight - height) / 2,
+                width, height, z: ClampCoordinate(level, "z", coordinate.Z),
+                c: ClampCoordinate(level, "c", channel), t: ClampCoordinate(level, "t", coordinate.T))
+                .ConfigureAwait(false);
+            if (plane?.Data == null)
+                throw new InvalidDataException("The Zarr display sample is incomplete.");
+            var (sourceWidth, sourceHeight) = GetSpatialDimensions(plane, width, height);
+            if (sourceWidth < width || sourceHeight < height ||
+                plane.Data.Length < checked(sourceWidth * sourceHeight * 2))
+                throw new InvalidDataException("The Zarr display sample does not match its spatial dimensions.");
+
+            int maximum = 0;
+            for (int row = 0; row < height; row++)
+            for (int col = 0; col < width; col++)
+            {
+                int offset = (row * sourceWidth + col) * 2;
+                maximum = Math.Max(maximum, plane.Data[offset] | plane.Data[offset + 1] << 8);
+            }
+            if (maximum == 0)
+                return ushort.MaxValue;
+            int ceiling = 1;
+            while (ceiling <= maximum && ceiling < 65536)
+                ceiling <<= 1;
+            return Math.Min(ushort.MaxValue, ceiling - 1);
         }
 
         internal static async Task EnsureHistogramStatisticsAsync(BioImage image, ZCT coordinate)

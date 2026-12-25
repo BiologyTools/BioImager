@@ -30,31 +30,51 @@ namespace BioImager
                 System.IO.Directory.CreateDirectory(Application.StartupPath + "//" + "Config");
             Objectives_Load();
 
+            simCameraBox.CheckedChanged -= simCameraBox_CheckedChanged;
             simCameraBox.Checked = Properties.Settings.Default.SimulateCamera;
-            if (simCameraBox.Checked)
+            simCameraBox.CheckedChanged += simCameraBox_CheckedChanged;
+            openFileDialog.Title = "Select a simulated camera image or whole slide";
+            openFileDialog.Filter = "Microscope images|*.svs;*.ndpi;*.mrxs;*.scn;*.bif;*.tif;*.tiff;*.czi|All files|*.*";
+            string path = Properties.Settings.Default.SimulatedImage;
+            if (simCameraBox.Checked && File.Exists(path))
             {
-                imageLabel.Text = Properties.Settings.Default.SimulatedImage;
-                if(File.Exists(Properties.Settings.Default.SimulatedImage))
-                simImage = BioImage.OpenFile(Properties.Settings.Default.SimulatedImage).Result;
+                try
+                {
+                    LoadSimulatedImageAsync(path).GetAwaiter().GetResult();
+                    imageLabel.Text = Path.GetFileName(path);
+                }
+                catch (Exception error)
+                {
+                    imageLabel.Text = "Could not open the saved camera image";
+                    Trace.WriteLine($"Could not open simulated camera image: {error.Message}");
+                }
             }
         }
 
         private void InitializeObjectiveFlags()
         {
-            Controls.Add(new Label
+            // The designer controls have already been DPI-scaled by InitializeComponent.
+            // Position these columns relative to the final view-height column instead of
+            // using unscaled form coordinates that can overlap its heading and inputs.
+            int oilLeft = label49.Right + 28;
+            var oilHeader = new Label
             {
                 AutoSize = true,
                 ForeColor = Color.White,
-                Location = new Point(958, 9),
-                Text = "Oil / Dry"
-            });
-            Controls.Add(new Label
+                Location = new Point(oilLeft, label49.Top),
+                Text = "Oil"
+            };
+            Controls.Add(oilHeader);
+            int fluorescenceLeft = oilLeft + Math.Max(56, oilHeader.Width + 24);
+            var fluorescenceHeader = new Label
             {
                 AutoSize = true,
                 ForeColor = Color.White,
-                Location = new Point(1020, 9),
+                Location = new Point(fluorescenceLeft, label49.Top),
                 Text = "Fluorescence"
-            });
+            };
+            Controls.Add(fluorescenceHeader);
+            ClientSize = new Size(Math.Max(ClientSize.Width, fluorescenceHeader.Right + 20), ClientSize.Height);
 
             TextBox[] names = { obj1Name, obj2Name, obj3Name, obj4Name, obj5Name, obj6Name, obj7Name };
             components ??= new Container();
@@ -64,9 +84,12 @@ namespace BioImager
                 int objectiveIndex = i;
                 oilObjectiveBoxes[i] = new CheckBox
                 {
-                    AutoSize = true,
-                    Location = new Point(978, names[i].Top + 3),
+                    AutoSize = false,
+                    Size = new Size(20, 20),
+                    Location = new Point(oilLeft + (oilHeader.Width - 20) / 2,
+                        names[i].Top + (names[i].Height - 20) / 2),
                     Name = $"objective{i + 1}OilBox",
+                    AccessibleName = $"Objective {i + 1} oil immersion",
                     Visible = i < Microscope.Objectives.List.Count
                 };
                 toolTip.SetToolTip(oilObjectiveBoxes[i], "Checked: oil immersion. Unchecked: dry objective.");
@@ -76,9 +99,12 @@ namespace BioImager
 
                 fluorescenceObjectiveBoxes[i] = new CheckBox
                 {
-                    AutoSize = true,
-                    Location = new Point(1052, names[i].Top + 3),
+                    AutoSize = false,
+                    Size = new Size(20, 20),
+                    Location = new Point(fluorescenceLeft + (fluorescenceHeader.Width - 20) / 2,
+                        names[i].Top + (names[i].Height - 20) / 2),
                     Name = $"objective{i + 1}FluorescenceBox",
+                    AccessibleName = $"Objective {i + 1} fluorescence",
                     Visible = i < Microscope.Objectives.List.Count
                 };
                 fluorescenceObjectiveBoxes[i].CheckedChanged += (_, _) =>
@@ -388,16 +414,57 @@ namespace BioImager
 
         private async void setImageBut_Click(object sender, EventArgs e)
         {
-            if (openFileDialog.ShowDialog() != DialogResult.OK)
+            if (openFileDialog.ShowDialog(this) != DialogResult.OK)
                 return;
-            Properties.Settings.Default.SimulatedImage = openFileDialog.FileName;
-            Properties.Settings.Default.Save();
-            simImage = await BioImage.OpenFile(openFileDialog.FileName);
+            await SelectSimulatedImageAsync(openFileDialog.FileName);
         }
 
-        private void simCameraBox_CheckedChanged(object sender, EventArgs e)
+        private async void simCameraBox_CheckedChanged(object sender, EventArgs e)
         {
             Properties.Settings.Default.SimulateCamera = simCameraBox.Checked;
+            string path = Properties.Settings.Default.SimulatedImage;
+            if (simCameraBox.Checked && simImage == null && setImageBut.Enabled && File.Exists(path))
+                await SelectSimulatedImageAsync(path);
+        }
+
+        private async Task SelectSimulatedImageAsync(string path)
+        {
+            setImageBut.Enabled = false;
+            try
+            {
+                await LoadSimulatedImageAsync(path);
+                Properties.Settings.Default.SimulatedImage = path;
+                Properties.Settings.Default.Save();
+                imageLabel.Text = Path.GetFileName(path);
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(this, error.Message, "Simulated Camera", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                setImageBut.Enabled = true;
+            }
+        }
+
+        private static async Task LoadSimulatedImageAsync(string path)
+        {
+            BioImage source = await Task.Run(async () => SimulatedSlideCamera.TryOpenNative(path) ??
+                await BioImage.OpenFileAsync(path, 0, false, false).ConfigureAwait(false)).ConfigureAwait(false);
+            try
+            {
+                if (source == null || (SimulatedSlideCamera.IsSlide(source)
+                    ? source.Resolutions.Count == 0 || source.Resolutions[0].SizeX <= 0 || source.Resolutions[0].SizeY <= 0
+                    : source.Buffers.Count == 0))
+                    throw new InvalidDataException("The selected file did not provide a readable camera image.");
+                Microscope.SetSimulatedCameraImage(source);
+            }
+            catch
+            {
+                source?.openSlideImage?.Dispose();
+                source?.Dispose();
+                throw;
+            }
         }
         public static bool SettingExist(string settingName)
         {

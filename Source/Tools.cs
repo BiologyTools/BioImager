@@ -648,12 +648,17 @@ namespace BioImager
                 FinishAnnotationGesture();
         }
 
+        internal static bool IsPanDrag(ImageView viewer, MouseButtons buttons)
+        {
+            return (buttons & (MouseButtons.Left | MouseButtons.Middle)) != MouseButtons.None &&
+                (currentTool?.type == Tool.Type.pan || (viewer.StageCanvasMode && viewer.Images.Count == 0));
+        }
+
         public void ToolMove(PointD e, MouseButtons buts, PointD panDelta)
         {
-            if (App.viewer == null || currentTool == null)
+            if (App.viewer == null)
                 return;
-            if (currentTool.type == Tool.Type.pan &&
-                (buts.HasFlag(MouseButtons.Left) || buts.HasFlag(MouseButtons.Middle)))
+            if (IsPanDrag(App.viewer, buts))
             {
                 if (panDelta.X == 0 && panDelta.Y == 0)
                     return;
@@ -679,7 +684,7 @@ namespace BioImager
                 }
                 return;
             }
-            if (ImageView.SelectedImage == null)
+            if (currentTool == null || ImageView.SelectedImage == null)
                 return;
             PointD p = ImageView.SelectedImage.isPyramidal ? e : ImageView.SelectedImage.ToImageSpace(e);
             PointD roiPoint = GetAnnotationPoint(e);

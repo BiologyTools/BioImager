@@ -2092,7 +2092,8 @@ namespace BioImager
             System.Drawing.Point cursor = source.Parent == viewpanel
                 ? new System.Drawing.Point(source.Left + e.X, source.Top + e.Y)
                 : viewpanel.PointToClient(source.PointToScreen(e.Location));
-            if (e.Delta == 0 || !viewpanel.ClientRectangle.Contains(cursor) || Images.Count == 0)
+            if (e.Delta == 0 || !viewpanel.ClientRectangle.Contains(cursor) ||
+                (!StageCanvasMode && Images.Count == 0))
                 return;
 
             App.viewer = this;
@@ -3072,8 +3073,8 @@ namespace BioImager
                 ? StageToImageWorld(SelectedImage, stagePoint) : stagePoint;
             tools.ToolMove(p, e.Button, new PointD(stagePoint.X - previous.X,
                 stagePoint.Y - previous.Y));
-            if (Tools.currentTool?.type == Tools.Tool.Type.pan &&
-                (e.Button.HasFlag(MouseButtons.Left) || e.Button.HasFlag(MouseButtons.Middle)))
+            bool draggingPan = Tools.IsPanDrag(this, e.Button);
+            if (draggingPan)
             {
                 stagePoint = ImageToViewSpace(e.Location.X, e.Location.Y);
                 p = StageCanvasMode && SelectedImage != null
@@ -3083,8 +3084,6 @@ namespace BioImager
             MouseMoveInt = new PointD(e.X, e.Y);
             if (SelectedImage == null)
                 return;
-            bool draggingPan = Tools.currentTool?.type == Tools.Tool.Type.pan &&
-                (e.Button.HasFlag(MouseButtons.Left) || e.Button.HasFlag(MouseButtons.Middle));
             UpdateMouseStatus(stagePoint, sampleColor: !draggingPan);
             if (e.Button == MouseButtons.XButton1 && !x1State && !Ctrl && Mode != ViewMode.RGBImage)
             {
@@ -4399,6 +4398,15 @@ namespace BioImager
         public void GoToStage()
         {
             RectangleD d = Microscope.GetViewRectangle(false);
+            if (StageCanvasMode)
+            {
+                if (ValidStageView(d))
+                {
+                    FitStageViewport(d);
+                    UpdateView(false);
+                }
+                return;
+            }
             double dx = d.W / 2;
             double dy = d.H / 2;
             Origin = new PointD(-(d.X + dx), -(d.Y + dy));

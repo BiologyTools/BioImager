@@ -919,6 +919,13 @@ namespace BioImager
                 Stage = new Stage();
                 Focus = new Focus();
             }
+            else if (Properties.Settings.Default.SimulateCamera &&
+                !Properties.Settings.Default.LibPath.Contains("MTB") && !Properties.Settings.Default.LibPath.Contains("Prio"))
+            {
+                Objectives = new Objectives(7);
+                Stage = new Stage();
+                Focus = new Focus();
+            }
             else
             if (Properties.Settings.Default.AppPath == "")
             {
@@ -1269,6 +1276,31 @@ namespace BioImager
             || Properties.Settings.Default.SimulateCamera || Properties.Settings.Default.PycroManager;
         internal static bool IsCameraAcquiring => Volatile.Read(ref cameraAcquisitionInProgress) != 0;
         private static double simulatedCameraExposureMilliseconds = 50;
+        private static readonly object simulatedCameraSourceSync = new();
+
+        internal static BioImage? LiveSimulatedSlide
+        {
+            get
+            {
+                var settings = Properties.Settings.Default;
+                if (!settings.SimulateCamera || settings.PMicroscope)
+                    return null;
+
+                var source = Volatile.Read(ref MicroscopeSetup.simImage);
+                return source != null && SimulatedSlideCamera.IsSlide(source) ? source : null;
+            }
+        }
+
+        internal static Bitmap? ReadSimulatedSlidePreview(BioImage source, RectangleD field)
+        {
+            lock (simulatedCameraSourceSync)
+            {
+                if (IsCameraAcquiring || !ReferenceEquals(source, LiveSimulatedSlide))
+                    return null;
+
+                return SimulatedSlideCamera.Capture(source, "Live Camera Preview", field, preview: true);
+            }
+        }
 
         internal static CameraFrameSize? ReadCameraFrameSize()
         {
@@ -1287,6 +1319,8 @@ namespace BioImager
                 if (Properties.Settings.Default.SimulateCamera)
                 {
                     var source = MicroscopeSetup.simImage;
+                    if (source != null && SimulatedSlideCamera.IsSlide(source) && source.Resolutions.Count > 0)
+                        return SimulatedSlideCamera.FrameSize;
                     if (source == null || source.Buffers.Count == 0 || source.SizeC <= 0)
                         return null;
                     var first = source.Buffers[0];
@@ -1448,6 +1482,34 @@ namespace BioImager
 
         private static bool TryBeginCameraOperation() =>
             Interlocked.CompareExchange(ref cameraAcquisitionInProgress, 1, 0) == 0;
+
+        internal static void SetSimulatedCameraImage(BioImage source)
+        {
+            BeginCameraAcquisition();
+            try
+            {
+                lock (simulatedCameraSourceSync)
+                {
+                    var previous = MicroscopeSetup.simImage;
+                    if (ReferenceEquals(previous, source))
+                        return;
+                    Volatile.Write(ref MicroscopeSetup.simImage, source);
+                    try
+                    {
+                        previous?.openSlideImage?.Dispose();
+                        previous?.Dispose();
+                    }
+                    catch (Exception error)
+                    {
+                        Trace.WriteLine($"Could not close the previous simulated camera image: {error.Message}");
+                    }
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+            }
+        }
 
         internal static bool IsValidAcquisitionPrefix(string prefix) => prefix.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
 
@@ -2347,7 +2409,10 @@ namespace BioImager
             if (Properties.Settings.Default.PMicroscope)
                 return CapturePythonFrame(name, acquisitionStartUtc, elapsedSeconds);
             if (Properties.Settings.Default.SimulateCamera)
-                return CaptureSimulatedFrame(name, acquisitionStartUtc, elapsedSeconds);
+            {
+                lock (simulatedCameraSourceSync)
+                    return CaptureSimulatedFrame(name, acquisitionStartUtc, elapsedSeconds);
+            }
 
             BioImage image = MicroManager.TakeImage(name);
             try
@@ -2399,21 +2464,34 @@ namespace BioImager
         private static BioImage CaptureSimulatedFrame(string name, DateTimeOffset acquisitionStartUtc, double? elapsedSeconds)
         {
             var source = MicroscopeSetup.simImage;
-            if (source == null || source.Buffers.Count == 0)
+            if (source == null)
                 throw new InvalidOperationException("Select a simulated camera image in Microscope Setup.");
+            bool useSlide = SimulatedSlideCamera.IsSlide(source);
+            if (useSlide ? source.Resolutions.Count == 0 : source.Buffers.Count == 0)
+                throw new InvalidOperationException("The simulated camera image has no readable pixels.");
 
+            Point3D position = GetPosition();
+            PointD fieldSize = GetCurrentObjectiveViewSize();
+            var field = new RectangleD(position.X, position.Y, fieldSize.X, fieldSize.Y);
             var image = new BioImage(name);
             try
             {
-                for (int c = 0; c < source.SizeC; c++)
+                if (useSlide)
                 {
-                    image.Buffers.Add(source.Buffers[source.GetFrameIndex(0, c, 0)].Copy());
-                    if (c < source.Channels.Count)
-                        image.Channels.Add(source.Channels[c].Copy());
+                    image.Buffers.Add(SimulatedSlideCamera.Capture(source, name, field));
                 }
-                SetFrameCoordinates(image, GetPosition(), Volatile.Read(ref simulatedCameraExposureMilliseconds) / 1000,
+                else
+                {
+                    for (int c = 0; c < source.SizeC; c++)
+                    {
+                        image.Buffers.Add(source.Buffers[source.GetFrameIndex(0, c, 0)].Copy());
+                        if (c < source.Channels.Count)
+                            image.Channels.Add(source.Channels[c].Copy());
+                    }
+                }
+                SetFrameCoordinates(image, position, Volatile.Read(ref simulatedCameraExposureMilliseconds) / 1000,
                     acquisitionStartUtc, elapsedSeconds);
-                SetCameraCalibration(image, GetViewRectangle(true), source.PhysicalSizeZ);
+                SetCameraCalibration(image, field, source.PhysicalSizeZ);
                 return image;
             }
             catch
@@ -2581,6 +2659,10 @@ namespace BioImager
             {
                 System.Diagnostics.Trace.WriteLine($"Could not read the current objective view size: {error.Message}");
             }
+            if (!(viewSize.X > 0 && viewSize.Y > 0 && double.IsFinite(viewSize.X) && double.IsFinite(viewSize.Y)) &&
+                Properties.Settings.Default.SimulateCamera && MicroscopeSetup.simImage is { } slide &&
+                SimulatedSlideCamera.IsSlide(slide) && slide.Resolutions.Count > 0)
+                return SimulatedSlideCamera.NativeFieldSize(slide);
             return viewSize;
         }
         /// If the microscope is in PMicroscope mode, return the PMicroscope rectangle, otherwise return

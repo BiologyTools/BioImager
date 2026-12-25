@@ -24,6 +24,7 @@ namespace BioImager
                 stageCanvasMode = value;
                 if (value)
                 {
+                    InitializeLiveCameraPreview();
                     stageViewTimer ??= CreateStageViewTimer();
                     stageViewTimer.Start();
                     fitAllStageImagesMenu ??= new ToolStripMenuItem("Fit All Images", null,
@@ -33,7 +34,12 @@ namespace BioImager
                             fitAllStageImagesMenu);
                 }
                 else
+                {
                     stageViewTimer?.Stop();
+                    if (liveCameraPreviewMenu != null)
+                        liveCameraPreviewMenu.Available = false;
+                    ClearLiveCameraPreview();
+                }
                 if (fitAllStageImagesMenu != null)
                     fitAllStageImagesMenu.Visible = value;
                 viewpanel?.Invalidate();
@@ -68,10 +74,16 @@ namespace BioImager
             var timer = new System.Windows.Forms.Timer(components) { Interval = 200 };
             timer.Tick += (_, _) =>
             {
-                if (!ShowStage || !Visible || !viewpanel.IsHandleCreated) return;
+                if (!Visible || !viewpanel.IsHandleCreated) return;
+                if (!ShowStage)
+                {
+                    UpdateLiveCameraPreview(default);
+                    return;
+                }
                 try
                 {
                     RectangleD current = Microscope.GetViewRectangle(false);
+                    UpdateLiveCameraPreview(current);
                     if (ValidStageView(current) &&
                         (drawnStageView is not { } previous ||
                          previous.X != current.X || previous.Y != current.Y ||
@@ -234,11 +246,32 @@ namespace BioImager
             return stageUnitsPerPixel * schema.Extent.Width / StageBounds(image).W;
         }
 
-        private Drawing.RectangleF StageScreenRect(RectangleD bounds)
+        private Drawing.RectangleF StageScreenRect(RectangleD bounds, bool alignToPixels = false)
         {
             PointD topLeft = StageToScreen(bounds.X, bounds.Y);
+            if (alignToPixels)
+            {
+                // Project both edges so neighboring fields round their shared edge the same way.
+                PointD bottomRight = StageToScreen(bounds.X + bounds.W, bounds.Y + bounds.H);
+                return Drawing.RectangleF.FromLTRB((float)Math.Round(topLeft.X), (float)Math.Round(topLeft.Y),
+                    (float)Math.Round(bottomRight.X), (float)Math.Round(bottomRight.Y));
+            }
             return new Drawing.RectangleF((float)topLeft.X, (float)topLeft.Y,
                 (float)(bounds.W / stageUnitsPerPixel), (float)(bounds.H / stageUnitsPerPixel));
+        }
+
+        private void FitStageViewport(RectangleD bounds)
+        {
+            stageCenter = new PointD(bounds.X + bounds.W / 2, bounds.Y + bounds.H / 2);
+            stageUnitsPerPixel = Math.Clamp(Math.Max(bounds.W / Math.Max(1, ViewWidth),
+                bounds.H / Math.Max(1, ViewHeight)) * 1.1, 1e-9, 1e12);
+            stageViewportInitialized = true;
+        }
+
+        private void InitializeEmptyStageViewport(RectangleD field)
+        {
+            if (!stageViewportInitialized && Images.Count == 0 && ViewWidth > 1 && ViewHeight > 1)
+                FitStageViewport(field);
         }
 
         public void FitAllStageImages()
@@ -462,9 +495,31 @@ namespace BioImager
             int height = Math.Max(1, (int)Math.Round(raster.Height * scale));
             var preview = new Drawing.Bitmap(width, height, PixelFormat.Format32bppArgb);
             using var graphics = Drawing.Graphics.FromImage(preview);
+            using var imageAttributes = CreateStageImageAttributes();
+            graphics.PixelOffsetMode = Drawing.Drawing2D.PixelOffsetMode.Half;
             graphics.InterpolationMode = Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-            graphics.DrawImage(raster, 0, 0, width, height);
+            graphics.DrawImage(raster, new Drawing.Rectangle(0, 0, width, height),
+                0, 0, raster.Width, raster.Height, Drawing.GraphicsUnit.Pixel, imageAttributes);
             return preview;
+        }
+
+        private static ImageAttributes CreateStageImageAttributes()
+        {
+            var attributes = new ImageAttributes();
+            // Mirror each edge so interpolation samples image colors beyond the last pixel.
+            attributes.SetWrapMode(Drawing.Drawing2D.WrapMode.TileFlipXY);
+            return attributes;
+        }
+
+        private static void DrawStageRaster(Drawing.Graphics graphics, Drawing.Bitmap bitmap,
+            Drawing.RectangleF destination, ImageAttributes attributes, bool smooth)
+        {
+            graphics.InterpolationMode = smooth ? Drawing.Drawing2D.InterpolationMode.HighQualityBilinear
+                : Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+            Drawing.PointF[] corners = [destination.Location, new(destination.Right, destination.Top),
+                new(destination.Left, destination.Bottom)];
+            graphics.DrawImage(bitmap, corners, new Drawing.RectangleF(0, 0, bitmap.Width, bitmap.Height),
+                Drawing.GraphicsUnit.Pixel, attributes);
         }
 
         private Drawing.Bitmap? CreateStageRaster(BioImage image, ZCT coordinate)
@@ -539,13 +594,7 @@ namespace BioImager
                     if (ValidStageView(current))
                     {
                         stageView = current;
-                        if (!stageViewportInitialized && Images.Count == 0 && ViewWidth > 1 && ViewHeight > 1)
-                        {
-                            stageCenter = new PointD(current.X + current.W / 2, current.Y + current.H / 2);
-                            stageUnitsPerPixel = Math.Clamp(Math.Max(current.W / ViewWidth,
-                                current.H / ViewHeight) * 1.1, 1e-9, 1e12);
-                            stageViewportInitialized = true;
-                        }
+                        InitializeEmptyStageViewport(current);
                     }
                 }
                 catch (Exception error)
@@ -555,13 +604,16 @@ namespace BioImager
             }
             graphics.Clear(Drawing.Color.FromArgb(92, 119, 150));
             graphics.SetClip(viewpanel.ClientRectangle);
+            using var imageAttributes = CreateStageImageAttributes();
+            var pixelOffsetMode = graphics.PixelOffsetMode;
+            graphics.PixelOffsetMode = Drawing.Drawing2D.PixelOffsetMode.Half;
             BioImage[] displayedImages = StageImagesForDisplay();
             foreach (BioImage image in displayedImages
                 .OrderBy(image => ReferenceEquals(image, SelectedImage) ? 1 : 0)
                 .ThenBy(image => UsesSlideRenderer(image) ? 0 : 1).ToArray())
             {
                 RectangleD bounds = StageBounds(image);
-                Drawing.RectangleF destination = StageScreenRect(bounds);
+                Drawing.RectangleF destination = StageScreenRect(bounds, alignToPixels: true);
                 if (destination.Width <= 0 || destination.Height <= 0 ||
                     !destination.IntersectsWith(viewpanel.ClientRectangle)) continue;
                 if (stageRasters.TryGetValue(image, out Drawing.Bitmap? raster))
@@ -569,10 +621,7 @@ namespace BioImager
                     Drawing.Bitmap display = stageRasterPreviews.TryGetValue(image, out Drawing.Bitmap? preview) &&
                         destination.Width <= preview.Width && destination.Height <= preview.Height
                         ? preview : raster;
-                    graphics.InterpolationMode = ReferenceEquals(display, preview)
-                        ? System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear
-                        : System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
-                    graphics.DrawImage(display, destination);
+                    DrawStageRaster(graphics, display, destination, imageAttributes, smooth: ReferenceEquals(display, preview));
                 }
                 else if (CanRenderWholeCzi(image) && !failedStageCziRasters.Contains(image))
                 {
@@ -582,8 +631,11 @@ namespace BioImager
                             destination.X + 4, destination.Y + 4);
                 }
                 else if (UsesSlideRenderer(image))
-                    DrawStageTiles(graphics, image, bounds);
+                    DrawStageTiles(graphics, image, bounds, imageAttributes);
             }
+            if (stageView.HasValue)
+                DrawLiveCameraPreview(graphics, imageAttributes);
+            graphics.PixelOffsetMode = pixelOffsetMode;
             using (var outline = new Drawing.Pen(Drawing.Color.Yellow, 2))
             {
                 foreach (BioImage selected in displayedImages.Where(image => image.selected))
@@ -618,7 +670,7 @@ namespace BioImager
             }
         }
 
-        private void DrawStageTiles(Drawing.Graphics graphics, BioImage image, RectangleD bounds)
+        private void DrawStageTiles(Drawing.Graphics graphics, BioImage image, RectangleD bounds, ImageAttributes imageAttributes)
         {
             ITileSchema? schema = image.OpenSlideBase?.Schema ?? image.SlideBase?.Schema;
             if (schema == null || bounds.W <= 0 || bounds.H <= 0) return;
@@ -659,8 +711,6 @@ namespace BioImager
             int[] rgbSelection = StageRgbChannels(image);
             ZCT coordinate = image.Coordinate;
             int selection = HashCode.Combine(rgbSelection[0], rgbSelection[1], rgbSelection[2]);
-            using var tileAttributes = new ImageAttributes();
-            tileAttributes.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
             foreach (TileInfo tile in tiles)
             {
                 var clipped = new Extent(Math.Max(tile.Extent.MinX, extent.MinX),
@@ -690,7 +740,7 @@ namespace BioImager
                     if (destination.Width <= 0 || destination.Height <= 0) continue;
                     graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
                     graphics.DrawImage(bitmap, destination, 0, 0, bitmap.Width, bitmap.Height,
-                        Drawing.GraphicsUnit.Pixel, tileAttributes);
+                        Drawing.GraphicsUnit.Pixel, imageAttributes);
                 }
                 else if (pendingStageTiles.Add(key))
                 {
