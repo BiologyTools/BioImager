@@ -71,6 +71,13 @@ namespace BioImager
                 FrameHeight * MicronsPerPixel(resolution.PhysicalSizeY));
         }
 
+        internal static PointD SlideSize(BioImage slide)
+        {
+            var resolution = slide.Resolutions[0];
+            var pixel = LevelPixelSize(slide, 0);
+            return new PointD(resolution.SizeX * pixel.X, resolution.SizeY * pixel.Y);
+        }
+
         private static double MicronsPerPixel(double value) => double.IsFinite(value) && value > 0 ? value : 1;
 
         internal static Bitmap Capture(BioImage slide, string name, RectangleD field, bool preview = false)

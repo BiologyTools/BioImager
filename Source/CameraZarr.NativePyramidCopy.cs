@@ -89,12 +89,13 @@ namespace BioImager
                 var tile = new byte[ChunkSize * ChunkSize * outputLayout.SampleBytes];
                 for (int level = 1; level < levels.Length; level++)
                 {
+                    var size = levels[level].RasterSize;
                     var levelSource = acquiredLevelSources?[level - 1] ?? source;
-                    if (levelSource.ImageSize != levels[level].RasterSize || levelSource.SizeZ != source.SizeZ ||
-                        levelSource.SizeT != source.SizeT || levelSource.Channels.Count != source.Channels.Count)
+                    // Only separately acquired levels are read from the base raster of their own image.
+                    if (acquiredLevelSources != null && (levelSource.ImageSize != size || levelSource.SizeZ != source.SizeZ ||
+                        levelSource.SizeT != source.SizeT || levelSource.Channels.Count != source.Channels.Count))
                         throw new InvalidDataException($"The acquired image for pyramid level {level} has incompatible dimensions or channels.");
                     await using var reader = levelSource.CreateReader();
-                    var size = levels[level].RasterSize;
                     var saved = checksums?[level - 1];
                     if (saved != null && (saved.Width != size.Width || saved.Height != size.Height))
                         throw new InvalidDataException($"{format} pyramid level {level} does not match its saved checksum dimensions.");

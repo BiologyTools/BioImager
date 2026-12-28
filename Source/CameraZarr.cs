@@ -599,66 +599,73 @@ namespace BioImager
                         var (captureZ, t) = grid.HasValue ? (0, 0) : series.GetCoordinates(index);
                         int z = series.SizeZ - 1 - captureZ;
                         var field = new Rectangle(column * fieldWidth, row * fieldHeight, fieldWidth, fieldHeight);
-                        Task WriteFrame() => WriteFrameAsync(writer, frame, format, layout, levels, field, z, t, cancellationToken,
-                            baseOnly: nativePyramid != null, mosaicRecovery: mosaicRecovery, stagingPath: stagingPath);
+                        async Task WriteCapturedFrame()
+                        {
+                            await WriteFrameAsync(writer, frame, format, layout, levels, field, z, t, cancellationToken,
+                                baseOnly: nativePyramid != null, mosaicRecovery: mosaicRecovery, stagingPath: stagingPath)
+                                .ConfigureAwait(false);
+                            if (fieldLog != null)
+                            {
+                                var fieldMetadata = DescribeMosaicField(frame, position, row, column, field, descriptor!, layout, cancellationToken);
+                                string record = JsonSerializer.Serialize(fieldMetadata, MetadataOptions);
+                                await fieldLog.WriteLineAsync(record.AsMemory(), cancellationToken).ConfigureAwait(false);
+                                if (mosaicRecovery != null)
+                                {
+                                    await fieldLog.FlushAsync(cancellationToken).ConfigureAwait(false);
+                                    mosaicRecovery.Completed = captured + 1;
+                                }
+                            }
+                            if (checksums != null)
+                            {
+                                if (t == 0)
+                                    lowestPosition = position;
+                                var measurements = new CameraCapturePlane[frame.SizeC];
+                                // Reversing the full list restores ascending channel order at each Z.
+                                for (int c = frame.SizeC - 1; c >= 0; c--)
+                                {
+                                    var buffer = frame.Buffers[frame.GetFrameIndex(0, c, 0)];
+                                    var plane = buffer.Plane;
+                                    var location = plane?.Location ?? frame.Volume.Location;
+                                    double? exposureSeconds = plane is { Exposure: > 0 } && double.IsFinite(plane.Exposure)
+                                        ? plane.Exposure : null;
+                                    double? elapsedSeconds = plane is CameraPlane camera ? camera.ElapsedSeconds
+                                        : series.IsTimeLapse ? plane?.Delta ?? 0 : null;
+                                    measurements[c] = new(elapsedSeconds, exposureSeconds, Finite(location.Z),
+                                        Finite(location.X), Finite(location.Y));
+                                    pendingChecksums.Add(CameraPixelChecksum.ComputePlane(buffer, layout, cancellationToken));
+                                }
+                                pendingPlanes.Add(measurements);
+                                if (series.SizeZ > 1 && checkpoint != null)
+                                {
+                                    // The journal follows acquisition order. Each slice records channels in saved order.
+                                    int firstChannel = pendingChecksums.Count - frame.SizeC;
+                                    var sliceChecksums = pendingChecksums.GetRange(firstChannel, frame.SizeC).ToArray();
+                                    Array.Reverse(sliceChecksums);
+                                    if (series.IsZStack)
+                                        checkpoint.Append(captured + 1, null, [measurements], sliceChecksums);
+                                    else
+                                        checkpoint.AppendPendingSlice(t + 1, captureZ + 1, null, measurements, sliceChecksums);
+                                }
+                                if (z == 0)
+                                {
+                                    CompleteTimepoint();
+                                    if (series.IsTimeLapse)
+                                        checkpoint?.Append(t + 1, null, planeTimepoints[^1], checksums[^1]);
+                                }
+                            }
+                        }
+                        // Finish writing and recording this field before requesting the next camera frame.
+                        Task write = Task.Run(WriteCapturedFrame, cancellationToken);
                         if (synchronousCapture)
-                            Task.Run(WriteFrame, cancellationToken).GetAwaiter().GetResult();
+                            write.GetAwaiter().GetResult();
                         else
-                            await WriteFrame();
-                        if (fieldLog != null)
-                        {
-                            var fieldMetadata = DescribeMosaicField(frame, position, row, column, field, descriptor!, layout, cancellationToken);
-                            string record = JsonSerializer.Serialize(fieldMetadata, MetadataOptions);
-                            await fieldLog.WriteLineAsync(record.AsMemory(), cancellationToken);
-                            if (mosaicRecovery != null)
-                            {
-                                await fieldLog.FlushAsync(cancellationToken);
-                                mosaicRecovery.Completed = captured + 1;
-                            }
-                        }
-                        if (checksums != null)
-                        {
-                            if (t == 0)
-                                lowestPosition = position;
-                            var measurements = new CameraCapturePlane[frame.SizeC];
-                            // Reversing the full list restores ascending channel order at each Z.
-                            for (int c = frame.SizeC - 1; c >= 0; c--)
-                            {
-                                var buffer = frame.Buffers[frame.GetFrameIndex(0, c, 0)];
-                                var plane = buffer.Plane;
-                                var location = plane?.Location ?? frame.Volume.Location;
-                                double? exposureSeconds = plane is { Exposure: > 0 } && double.IsFinite(plane.Exposure)
-                                    ? plane.Exposure : null;
-                                double? elapsedSeconds = plane is CameraPlane camera ? camera.ElapsedSeconds
-                                    : series.IsTimeLapse ? plane?.Delta ?? 0 : null;
-                                measurements[c] = new(elapsedSeconds, exposureSeconds, Finite(location.Z),
-                                    Finite(location.X), Finite(location.Y));
-                                pendingChecksums.Add(CameraPixelChecksum.ComputePlane(buffer, layout, cancellationToken));
-                            }
-                            pendingPlanes.Add(measurements);
-                            if (series.SizeZ > 1 && checkpoint != null)
-                            {
-                                // The journal follows acquisition order. Each slice records channels in saved order.
-                                int firstChannel = pendingChecksums.Count - frame.SizeC;
-                                var sliceChecksums = pendingChecksums.GetRange(firstChannel, frame.SizeC).ToArray();
-                                Array.Reverse(sliceChecksums);
-                                if (series.IsZStack)
-                                    checkpoint.Append(captured + 1, null, [measurements], sliceChecksums);
-                                else
-                                    checkpoint.AppendPendingSlice(t + 1, captureZ + 1, null, measurements, sliceChecksums);
-                            }
-                            if (z == 0)
-                            {
-                                CompleteTimepoint();
-                                if (series.IsTimeLapse)
-                                    checkpoint?.Append(t + 1, null, planeTimepoints[^1], checksums[^1]);
-                            }
-                        }
+                            await write;
                         captured++;
                         progress?.Report(captured);
                     }
                     if (writer != null && nativePyramid != null)
-                        await nativePyramid.CopyAsync(writer, layout, writing, cancellationToken).ConfigureAwait(false);
+                        await Task.Run(() => nativePyramid.CopyAsync(writer, layout, writing, cancellationToken),
+                            cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {

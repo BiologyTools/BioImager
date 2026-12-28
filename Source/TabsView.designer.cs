@@ -100,7 +100,6 @@ namespace BioImager
             sepToolStripMenuItem3 = new ToolStripSeparator();
             imagesToStackToolStripMenuItem = new ToolStripMenuItem();
             newTabViewToolStripMenuItem = new ToolStripMenuItem();
-            nodeViewToolStripMenuItem = new ToolStripMenuItem();
             clearRecentToolStripMenuItem = new ToolStripMenuItem();
             formatToolStripMenuItem = new ToolStripMenuItem();
             bit8ToolStripMenuItem = new ToolStripMenuItem();
@@ -128,6 +127,7 @@ namespace BioImager
             runToolStripMenuItem1 = new ToolStripMenuItem();
             oMEROToolStripMenuItem = new ToolStripMenuItem();
             aboutToolStripMenuItem = new ToolStripMenuItem();
+            nodeViewToolStripMenuItem = new ToolStripMenuItem();
             openImageJROI = new OpenFileDialog();
             saveImageJROI = new SaveFileDialog();
             openQuPathProjDialog = new OpenFileDialog();
@@ -458,175 +458,168 @@ namespace BioImager
             // openToolStripMenuItem
             // 
             openToolStripMenuItem.Name = "openToolStripMenuItem";
-            openToolStripMenuItem.Size = new Size(204, 22);
+            openToolStripMenuItem.Size = new Size(210, 22);
             openToolStripMenuItem.Text = "Open Images";
             openToolStripMenuItem.Click += openToolStripMenuItem_Click;
             // 
             // uriMenuItem
             // 
             uriMenuItem.Name = "uriMenuItem";
-            uriMenuItem.Size = new Size(204, 22);
+            uriMenuItem.Size = new Size(210, 22);
             uriMenuItem.Text = "Open URL";
             uriMenuItem.Click += uriMenuItem_Click;
             // 
             // openRecentToolStripMenuItem
             // 
             openRecentToolStripMenuItem.Name = "openRecentToolStripMenuItem";
-            openRecentToolStripMenuItem.Size = new Size(204, 22);
+            openRecentToolStripMenuItem.Size = new Size(210, 22);
             openRecentToolStripMenuItem.Text = "Open Recent";
             openRecentToolStripMenuItem.DropDownOpening += openRecentToolStripMenuItem_DropDownOpening;
             // 
             // openOMEToolStripMenuItem
             // 
             openOMEToolStripMenuItem.Name = "openOMEToolStripMenuItem";
-            openOMEToolStripMenuItem.Size = new Size(204, 22);
+            openOMEToolStripMenuItem.Size = new Size(210, 22);
             openOMEToolStripMenuItem.Text = "Open OME Images";
             openOMEToolStripMenuItem.Click += openOMEToolStripMenuItem_Click_1;
             // 
             // openOMESeriesToolStripMenuItem
             // 
             openOMESeriesToolStripMenuItem.Name = "openOMESeriesToolStripMenuItem";
-            openOMESeriesToolStripMenuItem.Size = new Size(204, 22);
+            openOMESeriesToolStripMenuItem.Size = new Size(210, 22);
             openOMESeriesToolStripMenuItem.Text = "Open OME Series";
             openOMESeriesToolStripMenuItem.Click += openSeriesToolStripMenuItem_Click;
             // 
             // openQuPathProjectToolStripMenuItem
             // 
             openQuPathProjectToolStripMenuItem.Name = "openQuPathProjectToolStripMenuItem";
-            openQuPathProjectToolStripMenuItem.Size = new Size(204, 22);
+            openQuPathProjectToolStripMenuItem.Size = new Size(210, 22);
             openQuPathProjectToolStripMenuItem.Text = "Open QuPath Project";
             openQuPathProjectToolStripMenuItem.Click += openQuPathProjectToolStripMenuItem_Click;
             // 
             // zarrMenuItem
             // 
             zarrMenuItem.Name = "zarrMenuItem";
-            zarrMenuItem.Size = new Size(204, 22);
+            zarrMenuItem.Size = new Size(210, 22);
             zarrMenuItem.Text = "Open Zarr";
             zarrMenuItem.Click += zarrMenuItem_Click;
             // 
             // openSeriesToolStripMenuItem
             // 
             openSeriesToolStripMenuItem.Name = "openSeriesToolStripMenuItem";
-            openSeriesToolStripMenuItem.Size = new Size(204, 22);
+            openSeriesToolStripMenuItem.Size = new Size(210, 22);
             openSeriesToolStripMenuItem.Text = "Open Series";
             openSeriesToolStripMenuItem.Click += openSeriesToolStripMenuItem_Click_1;
             // 
             // sepToolStripMenuItem1
             // 
             sepToolStripMenuItem1.Name = "sepToolStripMenuItem1";
-            sepToolStripMenuItem1.Size = new Size(201, 6);
+            sepToolStripMenuItem1.Size = new Size(207, 6);
             // 
             // addImagesToTabToolStripMenuItem
             // 
             addImagesToTabToolStripMenuItem.Name = "addImagesToTabToolStripMenuItem";
-            addImagesToTabToolStripMenuItem.Size = new Size(204, 22);
+            addImagesToTabToolStripMenuItem.Size = new Size(210, 22);
             addImagesToTabToolStripMenuItem.Text = "Add Images To Tab";
             addImagesToTabToolStripMenuItem.Click += addImagesToTabToolStripMenuItem_Click;
             // 
             // addImagesOMEToolStripMenuItem
             // 
             addImagesOMEToolStripMenuItem.Name = "addImagesOMEToolStripMenuItem";
-            addImagesOMEToolStripMenuItem.Size = new Size(204, 22);
+            addImagesOMEToolStripMenuItem.Size = new Size(210, 22);
             addImagesOMEToolStripMenuItem.Text = "Add OME Images To Tab";
             addImagesOMEToolStripMenuItem.Click += addImagesOMEToolStripMenuItem_Click;
             // 
             // sepToolStripMenuItem2
             // 
             sepToolStripMenuItem2.Name = "sepToolStripMenuItem2";
-            sepToolStripMenuItem2.Size = new Size(201, 6);
+            sepToolStripMenuItem2.Size = new Size(207, 6);
             // 
             // saveToolStripMenuItem
             // 
             saveToolStripMenuItem.Name = "saveToolStripMenuItem";
-            saveToolStripMenuItem.Size = new Size(204, 22);
+            saveToolStripMenuItem.Size = new Size(210, 22);
             saveToolStripMenuItem.Text = "Save Selected Tiff";
             saveToolStripMenuItem.Click += saveToolStripMenuItem_Click;
             // 
             // saveOMEToolStripMenuItem
             // 
             saveOMEToolStripMenuItem.Name = "saveOMEToolStripMenuItem";
-            saveOMEToolStripMenuItem.Size = new Size(204, 22);
+            saveOMEToolStripMenuItem.Size = new Size(210, 22);
             saveOMEToolStripMenuItem.Text = "Save Selected OME";
             saveOMEToolStripMenuItem.Click += saveOMEToolStripMenuItem_Click;
             // 
             // saveTabToolStripMenuItem
             // 
             saveTabToolStripMenuItem.Name = "saveTabToolStripMenuItem";
-            saveTabToolStripMenuItem.Size = new Size(204, 22);
+            saveTabToolStripMenuItem.Size = new Size(210, 22);
             saveTabToolStripMenuItem.Text = "Save Tab OME";
             saveTabToolStripMenuItem.Click += saveTabToolStripMenuItem_Click;
             // 
             // saveTabTiffToolStripMenuItem
             // 
             saveTabTiffToolStripMenuItem.Name = "saveTabTiffToolStripMenuItem";
-            saveTabTiffToolStripMenuItem.Size = new Size(204, 22);
+            saveTabTiffToolStripMenuItem.Size = new Size(210, 22);
             saveTabTiffToolStripMenuItem.Text = "Save Tab Tiff";
             saveTabTiffToolStripMenuItem.Click += saveTabTiffToolStripMenuItem_Click;
             // 
             // saveSeriesToolStripMenuItem
             // 
             saveSeriesToolStripMenuItem.Name = "saveSeriesToolStripMenuItem";
-            saveSeriesToolStripMenuItem.Size = new Size(204, 22);
+            saveSeriesToolStripMenuItem.Size = new Size(210, 22);
             saveSeriesToolStripMenuItem.Text = "Save Series";
             saveSeriesToolStripMenuItem.Click += saveSeriesToolStripMenuItem_Click;
             // 
             // saveQuPathProjectToolStripMenuItem
             // 
             saveQuPathProjectToolStripMenuItem.Name = "saveQuPathProjectToolStripMenuItem";
-            saveQuPathProjectToolStripMenuItem.Size = new Size(204, 22);
+            saveQuPathProjectToolStripMenuItem.Size = new Size(210, 22);
             saveQuPathProjectToolStripMenuItem.Text = "Save QuPath Project";
             saveQuPathProjectToolStripMenuItem.Click += saveQuPathProjectToolStripMenuItem_Click;
             // 
             // savePyramidalToolStripMenuItem
             // 
             savePyramidalToolStripMenuItem.Name = "savePyramidalToolStripMenuItem";
-            savePyramidalToolStripMenuItem.Size = new Size(204, 22);
+            savePyramidalToolStripMenuItem.Size = new Size(210, 22);
             savePyramidalToolStripMenuItem.Text = "Save Pyramidal OME-TIFF";
             savePyramidalToolStripMenuItem.Click += savePyramidalToolStripMenuItem_Click;
             // 
             // saveZarrToolStripMenuItem
             // 
             saveZarrToolStripMenuItem.Name = "saveZarrToolStripMenuItem";
-            saveZarrToolStripMenuItem.Size = new Size(204, 22);
+            saveZarrToolStripMenuItem.Size = new Size(210, 22);
             saveZarrToolStripMenuItem.Text = "Save Zarr";
             saveZarrToolStripMenuItem.Click += saveZarrToolStripMenuItem_Click;
             // 
             // saveNumPyToolStripMenuItem
             // 
             saveNumPyToolStripMenuItem.Name = "saveNumPyToolStripMenuItem";
-            saveNumPyToolStripMenuItem.Size = new Size(204, 22);
+            saveNumPyToolStripMenuItem.Size = new Size(210, 22);
             saveNumPyToolStripMenuItem.Text = "Save NumPy";
             // 
             // sepToolStripMenuItem3
             // 
             sepToolStripMenuItem3.Name = "sepToolStripMenuItem3";
-            sepToolStripMenuItem3.Size = new Size(201, 6);
+            sepToolStripMenuItem3.Size = new Size(207, 6);
             // 
             // imagesToStackToolStripMenuItem
             // 
             imagesToStackToolStripMenuItem.Name = "imagesToStackToolStripMenuItem";
-            imagesToStackToolStripMenuItem.Size = new Size(204, 22);
+            imagesToStackToolStripMenuItem.Size = new Size(210, 22);
             imagesToStackToolStripMenuItem.Text = "Images To Stack";
             imagesToStackToolStripMenuItem.Click += imagesToStackToolStripMenuItem_Click;
             // 
             // newTabViewToolStripMenuItem
             // 
             newTabViewToolStripMenuItem.Name = "newTabViewToolStripMenuItem";
-            newTabViewToolStripMenuItem.Size = new Size(204, 22);
+            newTabViewToolStripMenuItem.Size = new Size(210, 22);
             newTabViewToolStripMenuItem.Text = "New Process";
             newTabViewToolStripMenuItem.Click += newTabViewToolStripMenuItem_Click;
-            // 
-            // nodeViewToolStripMenuItem
-            // 
-            nodeViewToolStripMenuItem.Name = "nodeViewToolStripMenuItem";
-            nodeViewToolStripMenuItem.Size = new Size(204, 22);
-            nodeViewToolStripMenuItem.Text = "Node View";
-            nodeViewToolStripMenuItem.Click += nodeViewToolStripMenuItem_Click;
             // 
             // clearRecentToolStripMenuItem
             // 
             clearRecentToolStripMenuItem.Name = "clearRecentToolStripMenuItem";
-            clearRecentToolStripMenuItem.Size = new Size(204, 22);
+            clearRecentToolStripMenuItem.Size = new Size(210, 22);
             clearRecentToolStripMenuItem.Text = "Clear Recent";
             clearRecentToolStripMenuItem.Click += clearRecentToolStripMenuItem_Click;
             // 
@@ -808,6 +801,13 @@ namespace BioImager
             aboutToolStripMenuItem.Size = new Size(52, 20);
             aboutToolStripMenuItem.Text = "About";
             aboutToolStripMenuItem.Click += aboutToolStripMenuItem_Click;
+            // 
+            // nodeViewToolStripMenuItem
+            // 
+            nodeViewToolStripMenuItem.Name = "nodeViewToolStripMenuItem";
+            nodeViewToolStripMenuItem.Size = new Size(204, 22);
+            nodeViewToolStripMenuItem.Text = "Node View";
+            nodeViewToolStripMenuItem.Click += nodeViewToolStripMenuItem_Click;
             // 
             // openImageJROI
             // 

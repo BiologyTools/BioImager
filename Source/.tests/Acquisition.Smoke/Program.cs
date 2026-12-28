@@ -865,6 +865,7 @@ internal static partial class Program
         {
             CheckViewerCursor(image, 0, 0.5, 0.4);
             CheckViewerCursor(image, 1, 1, 0.8);
+            await CheckViewerZarrPreviewAsync(image);
         }
         string copy = Path.Combine(directory, "copied-stack.ome.tif");
         await CheckSavedSeriesCopyAsync(path, copy);

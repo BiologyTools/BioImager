@@ -72,12 +72,18 @@ namespace BioImager
             upperLimBox = new NumericUpDown();
             lowerLimBox = new NumericUpDown();
             takeImageBut = new Button();
+            openCaptureInNewTabBox = new CheckBox();
             topMostBox = new CheckBox();
             setObjBut = new Button();
             label2 = new Label();
+            savedCapturePanel = new Panel();
             savedCaptureName = new Label();
             savedCaptureFolder = new Label();
             savedCaptureExtent = new Label();
+            acquisitionPanel = new Panel();
+            acquisitionStatus = new Label();
+            acquisitionProgressBar = new ProgressBar();
+            acquisitionTiming = new Label();
             exposureFeedback = new CameraExposureFeedback();
             savedCaptureToolTip = new ToolTip(components);
             timer = new System.Windows.Forms.Timer(components);
@@ -276,6 +282,7 @@ namespace BioImager
             panel2.Controls.Add(upperLimBox);
             panel2.Controls.Add(lowerLimBox);
             panel2.Controls.Add(takeImageBut);
+            panel2.Controls.Add(openCaptureInNewTabBox);
             panel2.Controls.Add(topMostBox);
             panel2.Controls.Add(setObjBut);
             panel2.Controls.Add(label2);
@@ -584,7 +591,7 @@ namespace BioImager
             upperLimBox.Maximum = new decimal(new int[] { 100000, 0, 0, 0 });
             upperLimBox.Name = "upperLimBox";
             upperLimBox.Size = new Size(92, 23);
-            upperLimBox.TabIndex = 12;
+            upperLimBox.TabIndex = 13;
             upperLimBox.Value = new decimal(new int[] { 125, 0, 0, 0 });
             upperLimBox.ValueChanged += upperLimBox_ValueChanged;
             // 
@@ -615,7 +622,17 @@ namespace BioImager
             takeImageBut.Text = "Take Image";
             takeImageBut.UseVisualStyleBackColor = false;
             takeImageBut.Click += takeImageBut_Click;
-            // 
+            //
+            // openCaptureInNewTabBox
+            //
+            openCaptureInNewTabBox.AccessibleName = "Open captured image in a new tab";
+            openCaptureInNewTabBox.AutoSize = true;
+            openCaptureInNewTabBox.Location = new Point(117, 137);
+            openCaptureInNewTabBox.Name = "openCaptureInNewTabBox";
+            openCaptureInNewTabBox.TabIndex = 12;
+            openCaptureInNewTabBox.Text = "New tab";
+            openCaptureInNewTabBox.UseVisualStyleBackColor = true;
+            //
             // topMostBox
             // 
             topMostBox.AutoSize = true;
@@ -652,11 +669,18 @@ namespace BioImager
             label2.TabIndex = 8;
             label2.Text = "Y step (µm)";
             // 
+            // savedCapturePanel
+            savedCapturePanel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            savedCapturePanel.Controls.AddRange(new Control[] { savedCaptureName, savedCaptureFolder, savedCaptureExtent });
+            savedCapturePanel.Location = new Point(8, 392);
+            savedCapturePanel.Name = "savedCapturePanel";
+            savedCapturePanel.Size = new Size(319, 61);
+            //
             // savedCaptureName
             // 
-            savedCaptureName.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            savedCaptureName.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             savedCaptureName.AutoEllipsis = true;
-            savedCaptureName.Location = new Point(8, 392);
+            savedCaptureName.Location = new Point(0, 0);
             savedCaptureName.Name = "savedCaptureName";
             savedCaptureName.Size = new Size(319, 19);
             savedCaptureName.Text = "No capture saved yet";
@@ -664,21 +688,50 @@ namespace BioImager
             // savedCaptureFolder
             // 
             savedCaptureFolder.AccessibleName = "Last saved capture folder";
-            savedCaptureFolder.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            savedCaptureFolder.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             savedCaptureFolder.AutoEllipsis = true;
-            savedCaptureFolder.Location = new Point(8, 413);
+            savedCaptureFolder.Location = new Point(0, 21);
             savedCaptureFolder.Name = "savedCaptureFolder";
             savedCaptureFolder.Size = new Size(319, 19);
             savedCaptureFolder.Visible = false;
             // 
             // savedCaptureExtent
             // 
-            savedCaptureExtent.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            savedCaptureExtent.Location = new Point(8, 434);
+            savedCaptureExtent.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            savedCaptureExtent.Location = new Point(0, 42);
             savedCaptureExtent.Name = "savedCaptureExtent";
             savedCaptureExtent.Size = new Size(319, 19);
             savedCaptureExtent.Visible = false;
-            // 
+            //
+            // acquisitionPanel
+            acquisitionPanel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            acquisitionPanel.Controls.AddRange(new Control[] { acquisitionStatus, acquisitionProgressBar, acquisitionTiming });
+            acquisitionPanel.Location = new Point(8, 392);
+            acquisitionPanel.Name = "acquisitionPanel";
+            acquisitionPanel.Size = new Size(319, 61);
+            acquisitionPanel.Visible = false;
+            //
+            // acquisitionStatus
+            acquisitionStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            acquisitionStatus.AutoEllipsis = true;
+            acquisitionStatus.Location = new Point(0, 0);
+            acquisitionStatus.Name = "acquisitionStatus";
+            acquisitionStatus.Size = new Size(319, 19);
+            //
+            // acquisitionProgressBar
+            acquisitionProgressBar.AccessibleName = "Acquisition progress";
+            acquisitionProgressBar.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            acquisitionProgressBar.Location = new Point(0, 21);
+            acquisitionProgressBar.Name = "acquisitionProgressBar";
+            acquisitionProgressBar.Size = new Size(319, 15);
+            //
+            // acquisitionTiming
+            acquisitionTiming.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            acquisitionTiming.AutoEllipsis = true;
+            acquisitionTiming.Location = new Point(0, 42);
+            acquisitionTiming.Name = "acquisitionTiming";
+            acquisitionTiming.Size = new Size(319, 19);
+            //
             // exposureFeedback
             // 
             exposureFeedback.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
@@ -698,9 +751,8 @@ namespace BioImager
             BackColor = Color.FromArgb(95, 122, 156);
             ClientSize = new Size(335, 481);
             Controls.Add(exposureFeedback);
-            Controls.Add(savedCaptureExtent);
-            Controls.Add(savedCaptureFolder);
-            Controls.Add(savedCaptureName);
+            Controls.Add(acquisitionPanel);
+            Controls.Add(savedCapturePanel);
             Controls.Add(panel2);
             Controls.Add(menuStrip);
             ForeColor = Color.White;
@@ -750,6 +802,7 @@ namespace BioImager
         private Button setObjBut;
         private CheckBox topMostBox;
         private Button takeImageBut;
+        private CheckBox openCaptureInNewTabBox;
         private Button stackBut;
         private NumericUpDown upperLimBox;
         private NumericUpDown lowerLimBox;
@@ -776,9 +829,14 @@ namespace BioImager
         private Label label9;
         private NumericUpDown focusInterval;
         private Label label10;
+        private Panel savedCapturePanel;
         private Label savedCaptureName;
         private Label savedCaptureFolder;
         private Label savedCaptureExtent;
+        private Panel acquisitionPanel;
+        private Label acquisitionStatus;
+        private ProgressBar acquisitionProgressBar;
+        private Label acquisitionTiming;
         private CameraExposureFeedback exposureFeedback;
         private ToolTip savedCaptureToolTip;
     }

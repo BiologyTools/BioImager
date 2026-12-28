@@ -37,6 +37,7 @@ namespace BioImager
             setValueRangeToolStripMenuItem1 = new ToolStripMenuItem();
             loopTimeToolStripMenuItem = new ToolStripMenuItem();
             contextMenuStrip = new ContextMenuStrip(components);
+            openInNewTabToolStripMenuItem = new ToolStripMenuItem();
             rOIToolStripMenuItem = new ToolStripMenuItem();
             setROITextToolStripMenuItem = new ToolStripMenuItem();
             copyROIToolStripMenuItem1 = new ToolStripMenuItem();
@@ -164,9 +165,15 @@ namespace BioImager
             // contextMenuStrip
             // 
             contextMenuStrip.ImageScalingSize = new Size(32, 32);
-            contextMenuStrip.Items.AddRange(new ToolStripItem[] { rOIToolStripMenuItem, viewToolStripMenuItem, moveStageToImageToolStripMenuItem, goToToolStripMenuItem, goToImageToolStripMenuItem, goToStageToolStripMenuItem, controlsToolStripMenuItem, copyViewToClipboardToolStripMenuItem, layersToolStripMenuItem, removeImageToolStripMenuItem, removeImagesToolStripMenuItem });
+            contextMenuStrip.Items.AddRange(new ToolStripItem[] { rOIToolStripMenuItem, viewToolStripMenuItem, openInNewTabToolStripMenuItem, moveStageToImageToolStripMenuItem, goToToolStripMenuItem, goToImageToolStripMenuItem, goToStageToolStripMenuItem, controlsToolStripMenuItem, copyViewToClipboardToolStripMenuItem, layersToolStripMenuItem, removeImageToolStripMenuItem, removeImagesToolStripMenuItem });
             contextMenuStrip.Name = "contextMenuStrip1";
             contextMenuStrip.Size = new Size(341, 422);
+            //
+            // openInNewTabToolStripMenuItem
+            //
+            openInNewTabToolStripMenuItem.Name = "openInNewTabToolStripMenuItem";
+            openInNewTabToolStripMenuItem.Text = "Open in New Tab";
+            openInNewTabToolStripMenuItem.Click += openInNewTabToolStripMenuItem_Click;
             // 
             // rOIToolStripMenuItem
             // 
@@ -757,6 +764,7 @@ namespace BioImager
         private System.Windows.Forms.ComboBox channelBoxG;
         private System.Windows.Forms.Label labelRGB;
         private System.Windows.Forms.ContextMenuStrip contextMenuStrip;
+        private System.Windows.Forms.ToolStripMenuItem openInNewTabToolStripMenuItem;
         private System.Windows.Forms.Label statusLabel;
         private System.Windows.Forms.Panel rgbBoxsPanel;
         private System.Windows.Forms.Timer timelineTimer;

@@ -36,4 +36,40 @@ internal static partial class Program
             "The main viewer reported cursor pixels outside the raster.");
         Console.WriteLine($"PASS main viewer level {level} cursor uses image-relative calibration for {Path.GetFileName(image.SourceFile)}.");
     }
+
+    private static async Task CheckViewerZarrPreviewAsync(BioImage image)
+    {
+        int previewLevel = image.levels.Count;
+        var stored = image.Resolutions[previewLevel - 1];
+        bool added = previewLevel == image.Resolutions.Count;
+        if (added)
+        {
+            image.Resolutions.Add(new Resolution((stored.SizeX + 1) / 2, (stored.SizeY + 1) / 2,
+                stored.PixelFormat, stored.PhysicalSizeX * 2, stored.PhysicalSizeY * 2, stored.PhysicalSizeZ,
+                stored.StageSizeX, stored.StageSizeY, stored.StageSizeZ));
+        }
+
+        try
+        {
+            var type = typeof(ImageView).Assembly.GetType("BioImager.ZarrChannelView", throwOnError: true)!;
+            var read = type.GetMethod("ReadRgbTileAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var preview = image.Resolutions[previewLevel];
+            int x = preview.SizeX - 1, y = preview.SizeY - 1;
+            int sourceX = (int)((x + 0.5) * stored.SizeX / preview.SizeX);
+            int sourceY = (int)((y + 0.5) * stored.SizeY / preview.SizeY);
+            int[] channels = [0, 0, -1];
+            var coordinate = new ZCT(0, 0, 0);
+            var native = await (Task<byte[]>)read.Invoke(null,
+                [image, previewLevel - 1, sourceX, sourceY, 1, 1, coordinate, channels])!;
+            var reduced = await (Task<byte[]>)read.Invoke(null,
+                [image, previewLevel, x, y, 2, 2, coordinate, channels])!;
+            Require(native[3] == 255 && reduced.Take(4).SequenceEqual(native) && reduced.Skip(4).All(value => value == 0),
+                "The Viewer did not sample the stored Zarr level or pad the preview tile at the image edge.");
+        }
+        finally
+        {
+            if (added)
+                image.Resolutions.RemoveAt(previewLevel);
+        }
+    }
 }

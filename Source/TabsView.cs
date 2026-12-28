@@ -191,13 +191,24 @@ namespace BioImager
                 });
         }
         /// <summary>Add an acquired image to the persistent Viewer tab rather than creating an image tab.</summary>
-        public void AddCapturedImage(BioImage image)
+        public void AddCapturedImage(BioImage image) => AddCapturedImage(image, newTab: false);
+
+        internal void AddCapturedImage(BioImage image, bool newTab)
         {
             if (image == null || IsDisposed || Disposing)
                 return;
             if (IsHandleCreated && InvokeRequired)
             {
-                Invoke((MethodInvoker)(() => AddCapturedImage(image)));
+                Invoke((MethodInvoker)(() => AddCapturedImage(image, newTab)));
+                return;
+            }
+            if (newTab)
+            {
+                if (!HasTab(image))
+                {
+                    AddTabCore(image, includeInStageViewer: false);
+                    Images.AddImage(image);
+                }
                 return;
             }
             var target = EnsureSharedViewer();
@@ -209,6 +220,23 @@ namespace BioImager
             App.viewer = target;
             target.SelectedIndex = target.Images.IndexOf(image);
         }
+
+        internal void OpenViewerImageInTab(ImageView viewer, BioImage image)
+        {
+            if (captureViewerTab == null || viewer.Parent != captureViewerTab || !viewer.Images.Contains(image))
+                return;
+
+            if (FindOpenedImageOwner(viewer, image) is { Parent: TabPage page } owner)
+            {
+                tabControl.SelectedTab = page;
+                owner.SelectedIndex = owner.Images.IndexOf(image);
+                return;
+            }
+
+            AddTabCore(image);
+            Images.AddImage(image);
+        }
+
         private ImageView EnsureSharedViewer()
         {
             if (captureViewerTab == null || !tabControl.TabPages.Contains(captureViewerTab))
@@ -285,6 +313,21 @@ namespace BioImager
                     return owner;
             }
             return null;
+        }
+
+        private IEnumerable<TabPage> OtherTabsWithImage(ImageView viewer, BioImage image) =>
+            tabControl.TabPages.Cast<TabPage>().Where(page => page.Controls.Count > 0 &&
+                page.Controls[0] is ImageView other && !ReferenceEquals(other, viewer) && other.Images.Contains(image));
+
+        internal bool IsImageOpenInAnotherTab(ImageView viewer, BioImage image) => OtherTabsWithImage(viewer, image).Any();
+
+        internal bool DetachImageFromTab(ImageView viewer, BioImage image)
+        {
+            var remainingTabs = OtherTabsWithImage(viewer, image).ToArray();
+            // A Viewer entry becomes the owner when its last separate image tab is gone.
+            if (remainingTabs.Length < 2 || !remainingTabs.Contains(captureViewerTab))
+                openedFilesInViewer.Remove(image);
+            return remainingTabs.Length > 0;
         }
 
         internal void CloseEmptyImageTab(ImageView viewer)

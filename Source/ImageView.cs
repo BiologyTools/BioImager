@@ -1084,10 +1084,26 @@ namespace BioImager
         {
             BioImage image = OverviewSelectedImage;
             if (image == null)
+            {
+                statusLabel.Text = string.Empty;
                 return;
-            string res = image.Type == BioImage.ImageType.well
-                ? $"Well:{image.Level}"
-                : image.isPyramidal ? $"Res.:{image.Resolution:G4} Level:{image.Level}" : "";
+            }
+            string res = "";
+            if (image.Type == BioImage.ImageType.well)
+                res = $"Well:{image.Level}";
+            else if (image.isPyramidal)
+            {
+                double resolution = StageCanvasMode ? StageSchemaResolution(image) : image.Resolution;
+                res = $"Res.:{resolution:G4}";
+                int? level = !StageCanvasMode ? image.Level
+                    : stageDisplayedLevel is { } displayed && ReferenceEquals(displayed.Image, image) ? displayed.Level : null;
+                if (level is int currentLevel)
+                {
+                    res += $" Level:{currentLevel}";
+                    if (image.PyramidNativeLevelCount > 0 && currentLevel >= image.PyramidNativeLevelCount)
+                        res += " (preview)";
+                }
+            }
             // Pyramidal buffers may be 32-bit display previews of 48-bit source pixels.
             string pixelFormat = image.isPyramidal && image.Resolutions.Count > 0
                 ? image.Resolutions[0].PixelFormat.ToString()
@@ -1518,36 +1534,22 @@ namespace BioImager
                 BindSlideRendererSource(SelectedImage);
                 try
                 {
-                    BioImage? directZarr = null;
-                    int[]? directZarrChannels = null;
-                    if (SelectedImage.IsZarrSource)
-                    {
-                        if (Mode == ViewMode.RGBImage)
-                        {
-                            directZarr = SelectedImage;
-                            directZarrChannels = SelectedRgbChannels(SelectedImage);
-                        }
-                        else if (Mode == ViewMode.Filtered)
-                        {
-                            // Use the same direct, coordinate-aware Zarr reader as
-                            // RGB mode. Repeating the selected channel produces the
-                            // expected grayscale Filtered view and avoids the legacy
-                            // buffered plane path that could remain stuck on Z=0.
-                            int channel = Math.Clamp(GetCoordinate().C, 0,
-                                Math.Max(0, SelectedImage.SizeC - 1));
-                            directZarr = SelectedImage;
-                            directZarrChannels = new[] { channel, channel, channel };
-                        }
-                    }
+                    var image = SelectedImage;
+                    ZCT coordinate = GetCoordinate();
+                    int[]? rgbSelection = Mode == ViewMode.RGBImage ? SelectedRgbChannels(image) : null;
+                    BioImage? directZarr = image.IsZarrSource && Mode is (ViewMode.Filtered or ViewMode.RGBImage)
+                        ? image : null;
+                    if (directZarr != null)
+                        rgbSelection = ZarrChannelView.SelectDisplayChannels(image, coordinate.C, rgbSelection);
 
                     await slideRenderer.UpdateViewAsync(
                         PyramidalOrigin,
                         gl.Width,
                         gl.Height,
                         Resolution,
-                        GetCoordinate(),
+                        coordinate,
                         directZarr,
-                        Mode == ViewMode.RGBImage ? SelectedRgbChannels(SelectedImage) : directZarrChannels
+                        rgbSelection
                     );
                 }
                 catch (Exception ex)
@@ -1570,20 +1572,11 @@ namespace BioImager
                 int width = image.Buffers[0].SizeX, height = image.Buffers[0].SizeY;
                 try
                 {
-                    int[] channels;
-                    if (requestedMode == ViewMode.RGBImage)
-                    {
-                        channels = SelectedRgbChannels(image);
-                    }
-                    else
-                    {
-                        int channel = Math.Clamp(GetCoordinate().C, 0,
-                            Math.Max(0, image.SizeC - 1));
-                        channels = new[] { channel, channel, channel };
-                    }
-
+                    ZCT coordinate = GetCoordinate();
+                    int[] channels = ZarrChannelView.SelectDisplayChannels(image, coordinate.C,
+                        requestedMode == ViewMode.RGBImage ? SelectedRgbChannels(image) : null);
                     byte[] rgba = await ZarrChannelView.ReadRgbTileAsync(image, 0, 0, 0, width, height,
-                        GetCoordinate(), channels);
+                        coordinate, channels);
                     if (request != zarrRgbRequest || SelectedImage != image || Mode != requestedMode)
                         return;
                     var frame = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -1781,34 +1774,39 @@ namespace BioImager
             }
             App.tabsView?.CloseEmptyImageTab(this);
         }
-        public void RemoveImages()
+        public void RemoveImages() => RemoveImages(Images.ToArray(), FindForm() as TabsView ?? App.tabsView);
+
+        private void RemoveImages(BioImage[] images, TabsView? tabs)
         {
             App.tools?.FinishAnnotationGesture();
             var ownedImages = new List<BioImage>();
-            for (int i = 0; i < Images.Count; i++)
+            foreach (BioImage image in images)
             {
-                BioImage image = Images[i];
+                if (!Images.Remove(image) || tabs?.DetachImageFromTab(this, image) == true)
+                    continue;
+
                 image.selected = false;
-                bool sharedFile = App.tabsView?.IsSharedOpenedFile(this, image) == true;
-                if (!sharedFile)
-                    BioLib.Images.images.Remove(image);
-                App.tabsView?.ForgetSharedOpenedFile(this, image);
-                if (!sharedFile)
-                    App.tabsView?.UnregisterOpenedImage(this, image);
-                if (!sharedFile)
-                    ownedImages.Add(image);
+                BioLib.Images.images.Remove(image);
+                ownedImages.Add(image);
             }
-            Images.Clear();
             ++zarrRgbRequest;
-            if (StageCanvasMode)
-                stageViewportInitialized = false;
-            UpdateView(false);
+            if (Images.Count == 0)
+            {
+                if (StageCanvasMode)
+                    stageViewportInitialized = false;
+                UpdateView(false);
+            }
+            else
+            {
+                SelectedIndex = Math.Min(SelectedIndex, Images.Count - 1);
+                UpdateView();
+            }
             foreach (BioImage image in ownedImages)
             {
                 AnnotationHistory.For(image).Clear();
                 image.Dispose();
             }
-            App.tabsView?.CloseEmptyImageTab(this);
+            tabs?.CloseEmptyImageTab(this);
         }
         Bitmap bitmap;
         /// It takes a 16-bit image, converts it to 8-bit, and then converts it to a DirectX texture
@@ -4502,8 +4500,14 @@ namespace BioImager
         private void contextMenuStrip_Opening(object sender, CancelEventArgs e)
         {
             App.viewer = this;
+            openInNewTabToolStripMenuItem.Enabled = StageCanvasMode && OverviewSelectedImage != null && FindForm() is TabsView;
             if (App.tabsView != null)
                 Function.Initialize();
+        }
+        private void openInNewTabToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            if (FindForm() is TabsView tabs && OverviewSelectedImage is { } image)
+                tabs.OpenViewerImageInTab(this, image);
         }
         private void hideOverviewToolStripMenuItem_Click(object sender, EventArgs e)
         {
@@ -4531,14 +4535,24 @@ namespace BioImager
 
         private async void removeImagesToolStripMenuItem_Click(object sender, EventArgs e)
         {
+            var tabs = FindForm() as TabsView ?? App.tabsView;
             var images = Images.ToArray();
-            if (App.tabsView != null && !await App.tabsView.PrepareCloseDocumentsAsync(images)) return;
-            foreach (BioImage image in images)
+            if (tabs != null)
             {
-                ImageView owner = App.tabsView?.FindOpenedImageOwner(this, image) ?? this;
-                int index = owner.Images.IndexOf(image);
-                if (index >= 0) owner.RemoveImage(index);
+                var confirmed = new HashSet<BioImage>();
+                while (!IsDisposed && !Disposing)
+                {
+                    var closing = images.Where(image => Images.Contains(image) && !confirmed.Contains(image) &&
+                        !tabs.IsImageOpenInAnotherTab(this, image)).ToArray();
+                    if (closing.Length == 0)
+                        break;
+                    if (!await tabs.PrepareCloseDocumentsAsync(closing))
+                        return;
+                    confirmed.UnionWith(closing);
+                }
             }
+            if (!IsDisposed && !Disposing)
+                RemoveImages(images, tabs);
         }
         #region OpenSlide
         private OpenSlideBase _openSlideBase;

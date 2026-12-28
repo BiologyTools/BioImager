@@ -19,7 +19,11 @@ using BioLib;
 namespace BioImager
 {
     internal sealed record CameraObjectivePyramidLevel(int ObjectiveIndex, string Name, PointD FieldSize,
-        CameraScanGrid Grid);
+        CameraScanGrid Grid)
+    {
+        internal (int Width, int Height) GetRasterSize(CameraFrameSize camera) =>
+            Grid.GetRasterSize(camera.Width, camera.Height, FieldSize.X / camera.Width, FieldSize.Y / camera.Height);
+    }
 
     /* It's a wrapper for the stage*/
     public class Stage
@@ -75,7 +79,7 @@ namespace BioImager
             TrySetPosition(px, py);
         }
 
-        internal bool TrySetPosition(double px, double py)
+        internal bool TrySetPosition(double px, double py, bool refreshViewer = true)
         {
             if (Recorder.recordMicroscope)
                 Recorder.AddLine("Microscope.Stage.SetPosition(" + px + "," + py + ");");
@@ -100,7 +104,7 @@ namespace BioImager
             {
                 moved = Microscope.sdk.SetPosition(new PointD(px, py));
             }
-            if (App.viewer != null)
+            if (refreshViewer && App.viewer != null)
                 App.viewer.UpdateView(true);
             return moved;
         }
@@ -1430,11 +1434,11 @@ namespace BioImager
 
         public static BioImage TakeImage(bool save, bool addToImages, bool newTab)
         {
-            return TakeImage(save, addToImages, null, false);
+            return TakeImage(save, addToImages, null, false, newTab: newTab);
         }
 
         internal static BioImage TakeImage(bool save, bool addToImages, string? outputDirectory, bool pyramidal,
-            int? levelCount = null, string? filenamePrefix = null)
+            int? levelCount = null, string? filenamePrefix = null, bool newTab = false)
         {
             if (!HasDirectCamera)
             {
@@ -1465,7 +1469,7 @@ namespace BioImager
                     throw;
                 }
                 if (addToImages)
-                    ShowAcquisition(image);
+                    ShowAcquisition(image, newTab);
                 return image;
             }
             finally
@@ -1544,7 +1548,19 @@ namespace BioImager
         internal static string? TakeImageZarrSynchronously(string? outputDirectory = null, bool pyramidal = false) =>
             CaptureZarrAsync(outputDirectory, pyramidal, CancellationToken.None, synchronousCapture: true).GetAwaiter().GetResult();
 
-        internal static IReadOnlyList<CameraObjectivePyramidLevel> GetObjectivePyramidPlan()
+        internal static RectangleD? GetSimulatedPyramidScanBounds(PointD? origin = null)
+        {
+            if (LiveSimulatedSlide is not { Resolutions.Count: > 0 } slide)
+                return null;
+
+            PointD start = origin ?? ReadScanStagePosition();
+            PointD size = SimulatedSlideCamera.SlideSize(slide);
+            return new RectangleD(start.X, start.Y,
+                start.X >= 0 && start.X < size.X ? size.X - start.X : 0,
+                start.Y >= 0 && start.Y < size.Y ? size.Y - start.Y : 0);
+        }
+
+        internal static IReadOnlyList<Objectives.Objective> GetObjectivePyramidObjectives()
         {
             var selectableSlots = Properties.Settings.Default.PycroManager
                 ? MicroManager.Objectives.List.Select(objective => objective.Index).ToHashSet()
@@ -1556,42 +1572,43 @@ namespace BioImager
                 .OrderByDescending(objective => objective.ViewWidth * objective.ViewHeight)
                 .ThenBy(objective => objective.Index)
                 .ToArray() ?? [];
-            if (objectives.Length == 0)
-                return [];
-
-            var outer = objectives[0];
-            var plan = new List<CameraObjectivePyramidLevel>();
+            var eligible = new List<Objectives.Objective>();
             double previousWidth = double.PositiveInfinity, previousHeight = double.PositiveInfinity;
             foreach (var objective in objectives)
             {
                 if (objective.ViewWidth >= previousWidth || objective.ViewHeight >= previousHeight)
                     continue;
-                var field = new PointD(objective.ViewWidth, objective.ViewHeight);
-                var grid = new CameraScanGrid(CameraScanGrid.CountAcross(outer.ViewWidth, field.X),
-                    CameraScanGrid.CountAcross(outer.ViewHeight, field.Y))
-                { PhysicalSize = new PointD(outer.ViewWidth, outer.ViewHeight) };
-                _ = grid.TileCount;
-                plan.Add(new CameraObjectivePyramidLevel(objective.Index, objective.ToString(), field, grid));
-                previousWidth = field.X;
-                previousHeight = field.Y;
+                eligible.Add(objective);
+                previousWidth = objective.ViewWidth;
+                previousHeight = objective.ViewHeight;
             }
-            return plan;
+            return eligible;
+        }
+
+        internal static CameraObjectivePyramidLevel[] GetObjectivePyramidPlan(
+            IEnumerable<Objectives.Objective> objectives, PointD size)
+        {
+            if (!double.IsFinite(size.X) || size.X <= 0 || !double.IsFinite(size.Y) || size.Y <= 0)
+                throw new ArgumentOutOfRangeException(nameof(size), "Enter a positive scan width and height.");
+
+            return objectives.Select(objective =>
+            {
+                var field = new PointD(objective.ViewWidth, objective.ViewHeight);
+                var grid = new CameraScanGrid(CameraScanGrid.CountAcross(size.X, field.X),
+                    CameraScanGrid.CountAcross(size.Y, field.Y)) { PhysicalSize = size };
+                return new CameraObjectivePyramidLevel(objective.Index, objective.ToString(), field, grid);
+            }).ToArray();
         }
 
         internal static async Task<string?> TakeObjectivePyramidAsync(string? outputDirectory, string filenamePrefix,
-            bool saveAsZarr, int levelCount, IProgress<int>? progress, CancellationToken cancellationToken,
-            IProgress<(string Message, long Completed, long? Total)>? finalizationProgress = null)
+            bool saveAsZarr, IReadOnlyList<CameraObjectivePyramidLevel> selected, IProgress<int>? progress, CancellationToken cancellationToken,
+            IProgress<(string Message, long Completed, long? Total)>? finalizationProgress = null, PointD? scanOrigin = null)
         {
             if (!HasDirectCamera)
                 throw new NotSupportedException("A direct camera is required for an objective pyramid.");
-            var available = GetObjectivePyramidPlan();
-            if (levelCount < 2 || levelCount > available.Count)
-                throw new ArgumentOutOfRangeException(nameof(levelCount), "Choose at least two calibrated objectives with decreasing fields of view.");
-            var selected = available.Take(levelCount).ToArray();
+            if (selected.Count < 2)
+                throw new ArgumentException("Choose at least two calibrated objectives with decreasing fields of view.", nameof(selected));
             var camera = ReadCameraFrameSize() ?? throw new InvalidOperationException("Camera dimensions are unavailable.");
-            PointD origin = ReadScanStagePosition();
-            foreach (var level in selected)
-                ValidateScanBounds(level.Grid, origin, level.FieldSize);
 
             BeginCameraAcquisition();
             string? scratch = null;
@@ -1599,6 +1616,13 @@ namespace BioImager
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                PointD origin = scanOrigin ?? ReadScanStagePosition();
+                if (GetSimulatedPyramidScanBounds(origin) is { } bounds && selected.Any(level =>
+                    level.Grid.PhysicalSize is not { } size || size.X > bounds.W || size.Y > bounds.H))
+                    throw new InvalidOperationException("The planned scan extends past the simulated slide. Reopen Take Pyramidal Image to update the scan area.");
+                foreach (var level in selected)
+                    ValidateScanBounds(level.Grid, origin, level.FieldSize);
+
                 string? output = GetAcquisitionPath(outputDirectory, saveAsZarr ? ".ome.zarr" : ".ome.tif", filenamePrefix);
                 if (output == null)
                     return null;
@@ -1607,23 +1631,23 @@ namespace BioImager
 
                 var acquired = new List<CameraSeriesPreview>();
                 int capturedTiles = 0;
-                for (int levelIndex = 0; levelIndex < selected.Length; levelIndex++)
+                for (int levelIndex = 0; levelIndex < selected.Count; levelIndex++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var level = selected[levelIndex];
+                    finalizationProgress?.Report(($"Preparing level {levelIndex + 1:N0}/{selected.Count:N0} · {level.Name}", 0, null));
                     SelectScanObjective(level.ObjectiveIndex);
                     MoveScanStage(origin);
                     VerifyScanPosition(origin, level.FieldSize, 0, 0);
-                    bool finest = levelIndex == selected.Length - 1;
+                    bool finest = levelIndex == selected.Count - 1;
                     string path = finest && saveAsZarr ? output : Path.Combine(scratch, $"level-{levelIndex}.ome.zarr");
                     var mosaic = CreateMosaicPlan(level.Grid, origin, level.FieldSize, level.ObjectiveIndex, null, finest);
                     CameraZarr.NativePyramidCopy? pyramid = null;
                     if (finest)
                     {
-                        var baseSize = level.Grid.GetRasterSize(camera.Width, camera.Height,
-                            level.FieldSize.X / camera.Width, level.FieldSize.Y / camera.Height);
+                        var baseSize = level.GetRasterSize(camera);
                         double baseX = level.FieldSize.X / camera.Width, baseY = level.FieldSize.Y / camera.Height;
-                        var resolutions = new CameraPyramidResolution[selected.Length];
+                        var resolutions = new CameraPyramidResolution[selected.Count];
                         resolutions[0] = new(new System.Drawing.Size(baseSize.Width, baseSize.Height), 1, 1)
                         { StoredPixelSizeMicrometers = (baseX, baseY) };
                         for (int reduced = 1; reduced < resolutions.Length; reduced++)
@@ -1639,7 +1663,8 @@ namespace BioImager
                     IProgress<int>? levelProgress = progress == null ? null
                         : new CameraWriteProgress.Reporter<int>(count => progress.Report(offset + count));
                     var saved = await SaveTileScanAsync(path, mosaic, zarr: true, levelProgress, cancellationToken,
-                        finalizationProgress: null, stopAndSaveToken: CancellationToken.None, acquiredPyramid: pyramid);
+                        finalizationProgress: null, stopAndSaveToken: CancellationToken.None, acquiredPyramid: pyramid,
+                        zarrFinalizationProgress: finalizationProgress);
                     if (saved == null || saved.Value.CapturedTiles != level.Grid.TileCount)
                         throw new IOException($"Objective {level.Name} did not capture every field.");
                     capturedTiles += saved.Value.CapturedTiles;
@@ -1736,11 +1761,11 @@ namespace BioImager
                 var elapsed = new Stopwatch();
                 (Exception Error, double? RequestedFocus)? interruption = null;
 
-                ValueTask<BioImage?> Capture(int z)
+                async ValueTask<BioImage?> Capture(int z)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (stopAndSaveToken.IsCancellationRequested)
-                        return ValueTask.FromResult<BioImage?>(null);
+                        return null;
                     if (z == 0 && exposureMilliseconds is double acquisitionExposure)
                         ApplyAcquisitionExposureMilliseconds(acquisitionExposure, exposureApplied);
                     double? requestedFocus = Math.Max(lowerLimit, upperLimit - z * interval);
@@ -1751,15 +1776,16 @@ namespace BioImager
                         requestedFocus = null;
                         cancellationToken.ThrowIfCancellationRequested();
                         if (stopAndSaveToken.IsCancellationRequested)
-                            return ValueTask.FromResult<BioImage?>(null);
+                            return null;
                         TimeSpan captureStart = elapsed.Elapsed;
                         if (z == 0)
                             elapsed.Start();
-                        frame = CaptureCameraFrame(frameName, captureStart.TotalSeconds);
+                        frame = await CaptureCameraFrameAsync(frameName, cancellationToken, captureStart.TotalSeconds,
+                            synchronousCapture);
                         var current = CameraFrameLayout.Read(frame);
                         frameLayout?.ValidateNext(current);
                         frameLayout ??= current;
-                        return ValueTask.FromResult<BioImage?>(frame);
+                        return frame;
                     }
                     catch (Exception ex)
                     {
@@ -1767,7 +1793,7 @@ namespace BioImager
                         if (ex is OperationCanceledException or OutOfMemoryException)
                             throw;
                         interruption = (ex, requestedFocus);
-                        return ValueTask.FromResult<BioImage?>(null);
+                        return null;
                     }
                 }
 
@@ -1916,7 +1942,7 @@ namespace BioImager
                     BioImage? frame = null;
                     try
                     {
-                        frame = CaptureCameraFrame(frameName, captureStart.TotalSeconds);
+                        frame = await CaptureCameraFrameAsync(frameName, cancellationToken, captureStart.TotalSeconds);
                         var current = CameraFrameLayout.Read(frame);
                         frameLayout?.ValidateNext(current);
                         frameLayout ??= current;
@@ -2260,7 +2286,8 @@ namespace BioImager
             string output, CameraMosaicPlan plan, bool zarr, IProgress<int>? progress, CancellationToken cancellationToken,
             IProgress<CameraTiffMosaicProgress>? finalizationProgress, CancellationToken stopAndSaveToken,
             CameraMosaicReplay? replay = null, double? requestedExposureMilliseconds = null, Action<double, double>? exposureApplied = null,
-            Func<bool>? prepareFirstField = null, CameraZarr.NativePyramidCopy? acquiredPyramid = null)
+            Func<bool>? prepareFirstField = null, CameraZarr.NativePyramidCopy? acquiredPyramid = null,
+            IProgress<(string Message, long Completed, long? Total)>? zarrFinalizationProgress = null)
         {
             var grid = plan.Grid;
             var origin = plan.Origin;
@@ -2301,7 +2328,7 @@ namespace BioImager
                             return null;
                         ApplyAcquisitionExposureMilliseconds(exposure, exposureApplied);
                     }
-                    frame = CaptureCameraFrame(frameName);
+                    frame = await CaptureCameraFrameAsync(frameName, cancellationToken);
                     var current = CameraFrameLayout.Read(frame);
                     if (frame.Buffers[0].Plane is CameraPlane plane)
                         plane.RequestedExposureMilliseconds = requestedExposureMilliseconds;
@@ -2330,7 +2357,8 @@ namespace BioImager
             var editableRois = replay == null ? null : await replay.ReadEditableRoisAsync(cancellationToken);
             int captured = zarr
                 ? (await CameraZarr.SaveMosaicAsync(output, plan, plan.Pyramidal, CaptureTile, progress, cancellationToken,
-                    copiedFields, editableRois: editableRois, nativePyramid: acquiredPyramid, recordRecovery: true))?.CapturedCount ?? 0
+                    copiedFields, zarrFinalizationProgress, editableRois: editableRois, nativePyramid: acquiredPyramid,
+                    recordRecovery: true))?.CapturedCount ?? 0
                 : await CameraTiff.SaveMosaicAsync(output, plan, CaptureTile, progress, cancellationToken,
                     finalizationProgress, copiedFields, editableRois, recordRecovery: true);
             if (interruption is { } failure)
@@ -2372,7 +2400,7 @@ namespace BioImager
 
         private static void MoveScanStage(PointD target)
         {
-            if (!Stage.TrySetPosition(target.X, target.Y))
+            if (!Stage.TrySetPosition(target.X, target.Y, refreshViewer: false))
                 throw new IOException("The microscope could not move the stage.");
             if (Properties.Settings.Default.PycroManager && !Properties.Settings.Default.PMicroscope)
                 MicroManager.core.waitForDevice(MicroManager.core.getXYStageDevice());
@@ -2393,8 +2421,17 @@ namespace BioImager
                     return null;
 
                 string frameName = Path.GetRandomFileName() + ".ome.tif";
-                await CameraZarr.SaveAsync(output, 1, 0, pyramidal, _ => CaptureCameraFrame(frameName), null,
-                    cancellationToken, synchronousCapture, levelCount).ConfigureAwait(false);
+                if (synchronousCapture)
+                {
+                    await CameraZarr.SaveAsync(output, 1, 0, pyramidal, _ => CaptureCameraFrame(frameName), null,
+                        cancellationToken, synchronousCapture: true, levelCount: levelCount).ConfigureAwait(false);
+                }
+                else
+                {
+                    await CameraZarr.SaveSeriesAsync(output, new CameraSeries(1, 1, 0, TimeSpan.Zero), pyramidal,
+                        async _ => await CaptureCameraFrameAsync(frameName, cancellationToken), null, cancellationToken,
+                        levelCount: levelCount).ConfigureAwait(false);
+                }
                 return output;
             }
             finally
@@ -2403,16 +2440,27 @@ namespace BioImager
             }
         }
 
+        private static ValueTask<BioImage> CaptureCameraFrameAsync(string name, CancellationToken cancellationToken,
+            double? elapsedSeconds = null, bool synchronousCapture = false)
+        {
+            if (synchronousCapture || Properties.Settings.Default.PMicroscope || !Properties.Settings.Default.SimulateCamera)
+                return ValueTask.FromResult(CaptureCameraFrame(name, elapsedSeconds));
+
+            var acquisitionStartUtc = DateTimeOffset.UtcNow;
+            // Read the stage and objective on the caller's context before rendering the simulated frame.
+            Point3D position = GetPosition();
+            PointD fieldSize = GetCurrentObjectiveViewSize();
+            return new ValueTask<BioImage>(Task.Run(() =>
+                CaptureSimulatedFrame(name, position, fieldSize, acquisitionStartUtc, elapsedSeconds), cancellationToken));
+        }
+
         private static BioImage CaptureCameraFrame(string name, double? elapsedSeconds = null)
         {
             var acquisitionStartUtc = DateTimeOffset.UtcNow;
             if (Properties.Settings.Default.PMicroscope)
                 return CapturePythonFrame(name, acquisitionStartUtc, elapsedSeconds);
             if (Properties.Settings.Default.SimulateCamera)
-            {
-                lock (simulatedCameraSourceSync)
-                    return CaptureSimulatedFrame(name, acquisitionStartUtc, elapsedSeconds);
-            }
+                return CaptureSimulatedFrame(name, GetPosition(), GetCurrentObjectiveViewSize(), acquisitionStartUtc, elapsedSeconds);
 
             BioImage image = MicroManager.TakeImage(name);
             try
@@ -2461,37 +2509,36 @@ namespace BioImager
             }
         }
 
-        private static BioImage CaptureSimulatedFrame(string name, DateTimeOffset acquisitionStartUtc, double? elapsedSeconds)
+        private static BioImage CaptureSimulatedFrame(string name, Point3D position, PointD fieldSize,
+            DateTimeOffset acquisitionStartUtc, double? elapsedSeconds)
         {
-            var source = MicroscopeSetup.simImage;
-            if (source == null)
-                throw new InvalidOperationException("Select a simulated camera image in Microscope Setup.");
-            bool useSlide = SimulatedSlideCamera.IsSlide(source);
-            if (useSlide ? source.Resolutions.Count == 0 : source.Buffers.Count == 0)
-                throw new InvalidOperationException("The simulated camera image has no readable pixels.");
-
-            Point3D position = GetPosition();
-            PointD fieldSize = GetCurrentObjectiveViewSize();
             var field = new RectangleD(position.X, position.Y, fieldSize.X, fieldSize.Y);
             var image = new BioImage(name);
             try
             {
-                if (useSlide)
+                lock (simulatedCameraSourceSync)
                 {
-                    image.Buffers.Add(SimulatedSlideCamera.Capture(source, name, field));
-                }
-                else
-                {
-                    for (int c = 0; c < source.SizeC; c++)
+                    var source = MicroscopeSetup.simImage
+                        ?? throw new InvalidOperationException("Select a simulated camera image in Microscope Setup.");
+                    bool useSlide = SimulatedSlideCamera.IsSlide(source);
+                    if (useSlide ? source.Resolutions.Count == 0 : source.Buffers.Count == 0)
+                        throw new InvalidOperationException("The simulated camera image has no readable pixels.");
+
+                    if (useSlide)
+                        image.Buffers.Add(SimulatedSlideCamera.Capture(source, name, field));
+                    else
                     {
-                        image.Buffers.Add(source.Buffers[source.GetFrameIndex(0, c, 0)].Copy());
-                        if (c < source.Channels.Count)
-                            image.Channels.Add(source.Channels[c].Copy());
+                        for (int c = 0; c < source.SizeC; c++)
+                        {
+                            image.Buffers.Add(source.Buffers[source.GetFrameIndex(0, c, 0)].Copy());
+                            if (c < source.Channels.Count)
+                                image.Channels.Add(source.Channels[c].Copy());
+                        }
                     }
+                    SetFrameCoordinates(image, position, Volatile.Read(ref simulatedCameraExposureMilliseconds) / 1000,
+                        acquisitionStartUtc, elapsedSeconds);
+                    SetCameraCalibration(image, field, source.PhysicalSizeZ);
                 }
-                SetFrameCoordinates(image, position, Volatile.Read(ref simulatedCameraExposureMilliseconds) / 1000,
-                    acquisitionStartUtc, elapsedSeconds);
-                SetCameraCalibration(image, field, source.PhysicalSizeZ);
                 return image;
             }
             catch
@@ -2535,12 +2582,12 @@ namespace BioImager
             image.Volume.Height = view.H;
         }
 
-        private static void ShowAcquisition(BioImage image)
+        private static void ShowAcquisition(BioImage image, bool newTab = false)
         {
             BioImage.AutoThreshold(image, false);
             image.StackThreshold(image.bitsPerPixel > 8);
             if (App.tabsView is { } tabs)
-                tabs.AddCapturedImage(image);
+                tabs.AddCapturedImage(image, newTab);
             else
                 Images.AddImage(image);
         }

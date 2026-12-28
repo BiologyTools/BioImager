@@ -49,6 +49,8 @@ namespace BioImager
                 ClearLiveCameraPreview();
                 return;
             }
+            if (Microscope.IsCameraAcquiring)
+                return;
 
             var request = new LiveCameraField(slide, field);
             if (requestedLiveCameraField != request)
@@ -72,7 +74,7 @@ namespace BioImager
                 }
             }
 
-            if (!readingLiveCameraFrame && !Microscope.IsCameraAcquiring &&
+            if (!readingLiveCameraFrame &&
                 displayedLiveCameraField != request && Environment.TickCount64 >= retryLiveCameraAfter)
                 _ = ReadLiveCameraFrameAsync(request);
         }

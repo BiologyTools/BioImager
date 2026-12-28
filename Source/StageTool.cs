@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Configuration;
 using System.Data;
+using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Text;
@@ -47,6 +48,9 @@ namespace BioImager
         };
         private CancellationTokenSource? captureCancellation;
         private CancellationTokenSource? captureStop;
+        private Stopwatch? acquisitionClock;
+        private CaptureRate? captureRate;
+        private string? captureEstimate;
         private const long AutoOpenTiffStackBytes = 256L * 1024 * 1024;
         private bool updatingSlices;
         private bool choosingCaptureRecovery;
@@ -139,12 +143,13 @@ namespace BioImager
             {
                 cancelCapture.Enabled = false;
                 stopAndSaveCapture.Enabled = false;
+                ShowAcquisitionStatus("Canceling…");
                 captureCancellation?.Cancel();
             };
             stopAndSaveCapture.Click += (_, _) =>
             {
                 stopAndSaveCapture.Enabled = false;
-                Text = "Stage Tool (Stopping and saving)";
+                ShowAcquisitionStatus("Stopping and saving…");
                 captureStop?.Cancel();
             };
             menuStrip.Items.Add(acquisitionMenu);
@@ -306,16 +311,17 @@ namespace BioImager
 
         private async void takeImageBut_Click(object sender, EventArgs e)
         {
+            bool newTab = openCaptureInNewTabBox.Checked;
             await RunAcquisitionAsync(async cancellationToken =>
             {
                 if (zarrCapture.Checked)
                 {
                     string? path = await Microscope.TakeImageZarrAsync(ImagingFolder, pyramidCapture.Checked, cancellationToken);
-                    await OpenCapturedImageAsync(path, 0, true);
+                    await OpenCapturedImageAsync(path, 0, true, newTab: newTab);
                 }
                 else
                 {
-                    var image = Microscope.TakeImage(true, true, ImagingFolder, pyramidCapture.Checked);
+                    var image = Microscope.TakeImage(true, true, ImagingFolder, pyramidCapture.Checked, newTab: newTab);
                     if (image != null)
                         RecordSavedCapture(image.SourceFile);
                 }
@@ -338,13 +344,13 @@ namespace BioImager
             string destination = dialog.Destination;
             string prefix = dialog.FilenamePrefix;
             bool zarr = dialog.SaveAsZarr;
-            int levels = dialog.LevelCount;
-            int totalFields = Microscope.GetObjectivePyramidPlan().Take(levels).Sum(level => level.Grid.TileCount);
+            var plan = dialog.Plan;
+            int totalFields = plan.Sum(level => level.Grid.TileCount);
             await RunAcquisitionAsync(async cancellationToken =>
             {
                 var progress = CaptureProgress(totalFields, "fields", cancellationToken);
-                string? path = await Microscope.TakeObjectivePyramidAsync(destination, prefix, zarr, levels,
-                    progress, cancellationToken, CaptureFinalizationProgress(cancellationToken));
+                string? path = await Microscope.TakeObjectivePyramidAsync(destination, prefix, zarr, plan,
+                    progress, cancellationToken, CaptureFinalizationProgress(cancellationToken), dialog.ScanOrigin);
                 await OpenCapturedImageAsync(path, 0, zarr);
             }, cancellable: true, saveAsZarr: zarr);
         }
@@ -541,20 +547,16 @@ namespace BioImager
             await RunAcquisitionAsync(async cancellationToken =>
             {
                 int planes = captureStack ? Microscope.GetStackPlaneCount(bounds.UpperLimit, bounds.LowerLimit, bounds.Step) : 1;
-                var progress = CaptureProgress(checked(count * planes), "frames", cancellationToken);
+                var progress = CaptureProgress(checked(count * planes), "frames", cancellationToken, estimateRemaining: false);
                 var finalization = CaptureFinalizationProgress(cancellationToken);
                 var countdown = new Progress<(int Timepoint, TimeSpan Remaining)>(status =>
                 {
-                    if (captureCancellation?.Token != cancellationToken || cancellationToken.IsCancellationRequested
-                        || finish.IsCancellationRequested || !stopAndSaveCapture.Enabled)
+                    if (!CanReportAcquisition(cancellationToken) || finish.IsCancellationRequested || !stopAndSaveCapture.Enabled)
                         return;
-                    if (status.Remaining == TimeSpan.Zero)
-                    {
-                        Text = $"Stage Tool (Capturing time point {status.Timepoint:N0})";
-                        return;
-                    }
-                    long seconds = (status.Remaining.Ticks - 1) / TimeSpan.TicksPerSecond + 1;
-                    Text = $"Stage Tool (T{status.Timepoint:N0} in {seconds / 3600:D2}:{seconds / 60 % 60:D2}:{seconds % 60:D2})";
+                    string message = status.Remaining == TimeSpan.Zero
+                        ? $"Capturing time point {status.Timepoint:N0}"
+                        : $"Time point {status.Timepoint:N0} in {FormatDuration(status.Remaining, roundUp: true)}";
+                    ShowAcquisitionStatus(message, acquisitionProgressBar.Value);
                 });
                 (string Path, long UncompressedBytes, int CapturedTimePoints)? saved;
                 try
@@ -644,8 +646,7 @@ namespace BioImager
                 bool chooseAnother = false;
                 await RunAcquisitionAsync(async cancellationToken =>
                 {
-                    var progress = new CameraWriteProgress.Reporter<(string Message, long Completed, long? Total)>(update =>
-                        UpdateIfOpen(() => Text = $"Stage Tool ({update.Message})"));
+                    var progress = CaptureFinalizationProgress(cancellationToken);
                     try
                     {
                         await Task.Run(() => recovery.SaveAsync(destination, progress, cancellationToken), cancellationToken);
@@ -740,17 +741,102 @@ namespace BioImager
             savedCaptureToolTip.SetToolTip(savedCaptureFolder, folder);
         }
 
-        private IProgress<int> CaptureProgress(int total, string units, CancellationToken cancellationToken)
+        private bool CanReportAcquisition(CancellationToken cancellationToken) =>
+            !IsDisposed && !Disposing && captureCancellation?.Token == cancellationToken &&
+            !cancellationToken.IsCancellationRequested && cancelCapture.Enabled;
+
+        private void ShowAcquisitionStatus(string message, int? percent = null, string? estimate = null)
         {
-            return new Progress<int>(written =>
+            acquisitionStatus.Text = message;
+            acquisitionProgressBar.Style = percent.HasValue ? ProgressBarStyle.Blocks : ProgressBarStyle.Marquee;
+            if (percent is int value)
+                acquisitionProgressBar.Value = value;
+            captureEstimate = estimate;
+            UpdateAcquisitionTiming();
+            Text = $"Stage Tool ({message})";
+        }
+
+        private void UpdateAcquisitionTiming()
+        {
+            if (acquisitionClock is { } clock)
             {
-                if (captureCancellation?.Token != cancellationToken || cancellationToken.IsCancellationRequested)
+                string elapsed = $"Elapsed {FormatDuration(clock.Elapsed)}";
+                acquisitionTiming.Text = captureEstimate is { } estimate ? $"{elapsed} · {estimate}" : elapsed;
+            }
+        }
+
+        private static string FormatDuration(TimeSpan time, bool roundUp = false)
+        {
+            long seconds = time.Ticks / TimeSpan.TicksPerSecond;
+            if (roundUp && time.Ticks % TimeSpan.TicksPerSecond != 0)
+                seconds++;
+            return $"{seconds / 3600:D2}:{seconds / 60 % 60:D2}:{seconds % 60:D2}";
+        }
+
+        private sealed class CaptureRate
+        {
+            private int previousCount;
+            private TimeSpan previousTime;
+            private double? secondsPerItem;
+
+            internal TimeSpan? Estimate(int count, int total, TimeSpan elapsed)
+            {
+                int captured = count - previousCount;
+                if (previousCount > 0 && captured > 0 && elapsed > previousTime)
+                {
+                    double sample = (elapsed - previousTime).TotalSeconds / captured;
+                    // Weight recent fields more heavily so the estimate adapts to changes in capture speed.
+                    double weight = 1 - Math.Pow(0.9, captured);
+                    secondsPerItem = secondsPerItem is double rate ? rate + (sample - rate) * weight : sample;
+                }
+                previousCount = count;
+                previousTime = elapsed;
+                double? remaining = secondsPerItem * (total - count);
+                return remaining is > 0 && remaining < TimeSpan.MaxValue.TotalSeconds
+                    ? TimeSpan.FromSeconds(remaining.Value) : null;
+            }
+        }
+
+        private IProgress<int> CaptureProgress(int total, string units, CancellationToken cancellationToken,
+            bool estimateRemaining = true)
+        {
+            const string estimating = "Estimating capture time left…";
+            var clock = acquisitionClock!;
+            int previousCount = 0;
+            ShowAcquisitionStatus($"0/{total:N0} {units} captured (0%)", 0, estimateRemaining ? estimating : null);
+            IProgress<(int Written, TimeSpan Elapsed)> updates = new Progress<(int Written, TimeSpan Elapsed)>(status =>
+            {
+                if (!CanReportAcquisition(cancellationToken) || captureStop?.IsCancellationRequested == true ||
+                    status.Written <= previousCount)
                     return;
+                int written = Math.Min(status.Written, total);
+                previousCount = written;
+                int percent = (int)(100L * written / total);
+                string message = $"{written:N0}/{total:N0} {units} captured ({percent}%)";
                 if (written == total)
+                {
                     stopAndSaveCapture.Enabled = false;
-                if (captureStop?.IsCancellationRequested == true)
+                    ShowAcquisitionStatus(message + " · Saving", percent);
                     return;
-                Text = $"Stage Tool ({written:N0}/{total:N0} {units} captured)";
+                }
+
+                string? estimate = null;
+                if (estimateRemaining)
+                {
+                    var remaining = (captureRate ??= new()).Estimate(written, total, status.Elapsed);
+                    estimate = remaining is TimeSpan time ? $"Est. {FormatDuration(time, roundUp: true)} left to capture" : estimating;
+                }
+                ShowAcquisitionStatus(message, percent, estimate);
+            });
+            TimeSpan lastUpdate = TimeSpan.Zero;
+            return new CameraWriteProgress.Reporter<int>(written =>
+            {
+                TimeSpan elapsed = clock.Elapsed;
+                if (written == 1 || written >= total || elapsed - lastUpdate >= TimeSpan.FromMilliseconds(150))
+                {
+                    lastUpdate = elapsed;
+                    updates.Report((written, elapsed));
+                }
             });
         }
 
@@ -758,13 +844,14 @@ namespace BioImager
             CancellationToken cancellationToken) =>
             new Progress<(string Message, long Completed, long? Total)>(status =>
             {
-                if (captureCancellation?.Token != cancellationToken || cancellationToken.IsCancellationRequested || !cancelCapture.Enabled)
+                if (!CanReportAcquisition(cancellationToken))
                     return;
                 stopAndSaveCapture.Enabled = false;
-                string message = status.Total is long total && total > 0
-                    ? $"Pyramid checksums {Math.Floor(status.Completed * 100.0 / total):0}%"
-                    : status.Message;
-                Text = $"Stage Tool ({message})";
+                captureRate = null;
+                int? percent = status.Total is long total && total > 0
+                    ? (int)Math.Clamp(status.Completed * 100.0 / total, 0, 100) : null;
+                string message = percent is int value ? $"{value}% · {status.Message}" : status.Message;
+                ShowAcquisitionStatus(message, percent);
             });
 
         private async Task RunAcquisitionAsync(Func<CancellationToken, Task> acquire, bool cancellable = false,
@@ -777,6 +864,11 @@ namespace BioImager
             exposureFeedback.Clear();
             captureCancellation = cancellation;
             captureStop = finish;
+            acquisitionClock = Stopwatch.StartNew();
+            captureRate = null;
+            savedCapturePanel.Visible = false;
+            acquisitionPanel.Visible = true;
+            ShowAcquisitionStatus(recovering ? "Preparing recovery…" : "Preparing acquisition…");
             if (recovering)
             {
                 cancelCapture.Text = "Cancel recovery";
@@ -791,10 +883,7 @@ namespace BioImager
             try
             {
                 if (cancellation != null)
-                {
-                    Text = zarr ? "Stage Tool (Saving OME-Zarr)" : "Stage Tool (Saving OME-TIFF)";
                     await Task.Yield();
-                }
                 await acquire(cancellation?.Token ?? CancellationToken.None);
             }
             catch (OperationCanceledException) when (cancellation?.IsCancellationRequested == true)
@@ -826,6 +915,10 @@ namespace BioImager
             {
                 captureCancellation = null;
                 captureStop = null;
+                acquisitionClock = null;
+                captureRate = null;
+                acquisitionPanel.Visible = false;
+                savedCapturePanel.Visible = true;
                 cancelCapture.Enabled = false;
                 if (recovering)
                 {
@@ -839,11 +932,13 @@ namespace BioImager
             }
         }
 
-        private async Task OpenCapturedImageAsync(string? path, int z, bool zarr, bool tileTiff = true)
+        private async Task OpenCapturedImageAsync(string? path, int z, bool zarr, bool tileTiff = true, bool newTab = false)
         {
             cancelCapture.Enabled = false;
             if (path == null)
                 return;
+            if (acquisitionClock != null)
+                ShowAcquisitionStatus("Opening saved capture…");
             RecordSavedCapture(path);
             try
             {
@@ -853,7 +948,7 @@ namespace BioImager
                 if (image == null)
                     throw new IOException("The reader did not return an image.");
                 if (App.tabsView is { } tabs)
-                    tabs.AddCapturedImage(image);
+                    tabs.AddCapturedImage(image, newTab);
                 else
                     Images.AddImage(image);
             }
@@ -870,6 +965,7 @@ namespace BioImager
         /// @param EventArgs 
         private void timer_Tick(object sender, EventArgs e)
         {
+            UpdateAcquisitionTiming();
             if (dockBox.Checked)
             {
                 if (!Properties.Settings.Default.PycroManager && !Properties.Settings.Default.PMicroscope)
@@ -1032,8 +1128,8 @@ namespace BioImager
                     var progress = CaptureProgress(checked(columns * rows), "fields", cancellationToken);
                     var finalization = zarr ? null : new Progress<CameraTiffMosaicProgress>(status =>
                     {
-                        if (captureCancellation?.Token == cancellationToken && !cancellationToken.IsCancellationRequested)
-                            Text = $"Stage Tool ({status.StatusText})";
+                        if (CanReportAcquisition(cancellationToken))
+                            ShowAcquisitionStatus(status.StatusText, status.Percent);
                     });
                     var result = await Microscope.TakeTileMosaicAsync(columns, rows, ImagingFolder, zarr,
                         pyramidCapture.Checked, progress, cancellationToken, finalization, finish!.Token);

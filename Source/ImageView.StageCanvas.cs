@@ -36,6 +36,7 @@ namespace BioImager
                 else
                 {
                     stageViewTimer?.Stop();
+                    stageDisplayedLevel = null;
                     if (liveCameraPreviewMenu != null)
                         liveCameraPreviewMenu.Available = false;
                     ClearLiveCameraPreview();
@@ -53,6 +54,7 @@ namespace BioImager
         private ToolStripMenuItem? fitAllStageImagesMenu;
         private RectangleD? drawnStageView;
         private BioImage? stageOverlayImage;
+        private (BioImage Image, int Level)? stageDisplayedLevel;
         private readonly Dictionary<BioImage, Drawing.Bitmap> stageRasters = new();
         private readonly HashSet<BioImage> capturedStageImages = new();
         private readonly Dictionary<BioImage, Drawing.Bitmap> stageRasterPreviews = new();
@@ -62,9 +64,11 @@ namespace BioImager
         private readonly SemaphoreSlim stageCziReads = new(2, 2);
         private int stageCziGeneration;
         private readonly Dictionary<BioImage, PointD?> stagePlaneOrigins = new();
-        private readonly Dictionary<StageTileKey, Drawing.Bitmap> stageTiles = new();
+        private readonly Dictionary<StageTileKey, StageTile> stageTiles = new();
+        private readonly HashSet<StageTileKey> visibleStageTiles = new();
         private readonly HashSet<StageTileKey> pendingStageTiles = new();
         private readonly SemaphoreSlim stageTileFetches = new(6, 6);
+        private int stageTileGeneration;
         private int stageRasterVersion;
         private const int MaxStageTiles = 256;
         private const long MaxWholeCziPixels = 8_000_000;
@@ -105,6 +109,8 @@ namespace BioImager
 
         private readonly record struct StageTileKey(BioImage Image, int Level, int Col, int Row,
             int Z, int C, int T, ViewMode Mode, int Channels);
+
+        private readonly record struct StageTile(Drawing.Bitmap Bitmap, Extent Extent);
 
         private readonly record struct StageCziRenderKey(int Z, int C, int T, ViewMode Mode,
             int RedMin, int RedMax, int GreenMin, int GreenMax, int BlueMin, int BlueMax,
@@ -198,6 +204,65 @@ namespace BioImager
                 point.Y + origin.Y - image.Volume.Location.Y);
         }
 
+        internal RectangleD GetSelectedRoiScanArea()
+        {
+            if (OverviewSelectedImage is not { } image ||
+                image.Annotations.Where(annotation => annotation.Selected).Take(2).ToArray() is not [var roi])
+                throw new InvalidOperationException("Select one ROI in the image viewer, then reopen Take Pyramidal Image.");
+
+            RectangleD bounds = roi.BoundingBox;
+            if (roi.type is ROI.Type.Point or ROI.Type.Label or ROI.Type.Line or ROI.Type.Polyline || !ValidStageView(bounds))
+                throw new InvalidOperationException("Select an ROI with a positive width and height.");
+
+            RectangleD stageBounds;
+            if (Microscope.LiveSimulatedSlide is { Resolutions.Count: > 0 } slide &&
+                (ReferenceEquals(image, slide) || (image.series == slide.series &&
+                    string.Equals(image.SourceFile.Replace('\\', '/'), slide.SourceFile.Replace('\\', '/'),
+                        StringComparison.OrdinalIgnoreCase))))
+            {
+                // The simulated camera maps the source slide's first pixel to stage (0, 0).
+                PointD size = SimulatedSlideCamera.SlideSize(slide);
+                stageBounds = new RectangleD(0, 0, size.X, size.Y);
+            }
+            else
+            {
+                if (!HasKnownStagePosition(image))
+                    throw new InvalidOperationException("The selected image has no known stage position. Select an ROI on a stage-positioned image or the simulated camera slide.");
+                stageBounds = StageBounds(image);
+            }
+
+            RectangleD area;
+            if (roi.CoordSpace == ROI.CoordinateSystem.pixel)
+            {
+                int level = image.isPyramidal ? roi.Resolution : 0;
+                if ((uint)level >= (uint)image.Resolutions.Count || !ValidStageView(stageBounds))
+                    throw new InvalidOperationException("The selected ROI has no valid image calibration.");
+                var resolution = image.Resolutions[level];
+                double pixelWidth = stageBounds.W / resolution.SizeX;
+                double pixelHeight = stageBounds.H / resolution.SizeY;
+                area = new RectangleD(stageBounds.X + bounds.X * pixelWidth,
+                    stageBounds.Y + bounds.Y * pixelHeight, bounds.W * pixelWidth, bounds.H * pixelHeight);
+            }
+            else if (image.isPyramidal)
+            {
+                if ((image.OpenSlideBase?.Schema ?? image.SlideBase?.Schema) is not { } schema || !ValidStageView(stageBounds))
+                    throw new InvalidOperationException("The selected ROI has no valid slide calibration.");
+
+                PointD origin = SchemaToStageWorld(image, new PointD(bounds.X, bounds.Y), stageBounds);
+                area = new RectangleD(origin.X, origin.Y, bounds.W / schema.Extent.Width * stageBounds.W,
+                    bounds.H / schema.Extent.Height * stageBounds.H);
+            }
+            else
+            {
+                PointD origin = ImageToStageWorld(image, new PointD(bounds.X, bounds.Y));
+                area = new RectangleD(origin.X, origin.Y, bounds.W, bounds.H);
+            }
+
+            if (!ValidStageView(area))
+                throw new InvalidOperationException("The selected ROI has no valid stage bounds.");
+            return area;
+        }
+
         private RectangleD StageViewport()
         {
             double width = ViewWidth * stageUnitsPerPixel;
@@ -219,11 +284,11 @@ namespace BioImager
                 (y - viewport.Y) / stageUnitsPerPixel);
         }
 
-        private PointD SchemaToStageWorld(BioImage image, PointD point)
+        private PointD SchemaToStageWorld(BioImage image, PointD point, RectangleD? stageBounds = null)
         {
             ITileSchema? schema = image.OpenSlideBase?.Schema ?? image.SlideBase?.Schema;
             if (schema == null) return point;
-            RectangleD bounds = StageBounds(image);
+            RectangleD bounds = stageBounds ?? StageBounds(image);
             var extent = schema.Extent;
             return new PointD(bounds.X + (point.X - extent.MinX) / extent.Width * bounds.W,
                 bounds.Y + (point.Y + extent.MaxY) / extent.Height * bounds.H);
@@ -353,7 +418,7 @@ namespace BioImager
             failedStageCziRasters.RemoveWhere(image => !Images.Contains(image));
             foreach (StageTileKey key in stageTiles.Keys.Where(key => !Images.Contains(key.Image)).ToArray())
             {
-                stageTiles[key].Dispose();
+                stageTiles[key].Bitmap.Dispose();
                 stageTiles.Remove(key);
             }
             foreach (BioImage image in stagePlaneOrigins.Keys.Where(image => !Images.Contains(image)).ToArray())
@@ -566,9 +631,8 @@ namespace BioImager
             try
             {
                 int width = image.Buffers[0].SizeX, height = image.Buffers[0].SizeY;
-                int channel = Math.Clamp(coordinate.C, 0, Math.Max(0, image.SizeC - 1));
-                int[] channels = Mode == ViewMode.RGBImage ? StageRgbChannels(image) :
-                    new[] { channel, channel, channel };
+                int[] channels = ZarrChannelView.SelectDisplayChannels(image, coordinate.C,
+                    Mode == ViewMode.RGBImage ? SelectedRgbChannels(image) : null);
                 byte[] rgba = await ZarrChannelView.ReadRgbTileAsync(image, 0, 0, 0,
                     width, height, coordinate, channels);
                 if (IsDisposed || version != stageRasterVersion || !Images.Contains(image)) return;
@@ -608,8 +672,11 @@ namespace BioImager
             var pixelOffsetMode = graphics.PixelOffsetMode;
             graphics.PixelOffsetMode = Drawing.Drawing2D.PixelOffsetMode.Half;
             BioImage[] displayedImages = StageImagesForDisplay();
+            BioImage? selectedImage = OverviewSelectedImage;
+            (BioImage Image, int Level)? displayedLevel = null;
+            visibleStageTiles.Clear();
             foreach (BioImage image in displayedImages
-                .OrderBy(image => ReferenceEquals(image, SelectedImage) ? 1 : 0)
+                .OrderBy(image => ReferenceEquals(image, selectedImage) ? 1 : 0)
                 .ThenBy(image => UsesSlideRenderer(image) ? 0 : 1).ToArray())
             {
                 RectangleD bounds = StageBounds(image);
@@ -622,6 +689,8 @@ namespace BioImager
                         destination.Width <= preview.Width && destination.Height <= preview.Height
                         ? preview : raster;
                     DrawStageRaster(graphics, display, destination, imageAttributes, smooth: ReferenceEquals(display, preview));
+                    if (ReferenceEquals(image, selectedImage) && image.isPyramidal)
+                        displayedLevel = (image, 0);
                 }
                 else if (CanRenderWholeCzi(image) && !failedStageCziRasters.Contains(image))
                 {
@@ -631,7 +700,17 @@ namespace BioImager
                             destination.X + 4, destination.Y + 4);
                 }
                 else if (UsesSlideRenderer(image))
-                    DrawStageTiles(graphics, image, bounds, imageAttributes);
+                {
+                    int? level = DrawStageTiles(graphics, image, bounds, imageAttributes);
+                    if (ReferenceEquals(image, selectedImage) && level is int currentLevel)
+                        displayedLevel = (image, currentLevel);
+                }
+            }
+            TrimStageTileCache();
+            if (stageDisplayedLevel != displayedLevel)
+            {
+                stageDisplayedLevel = displayedLevel;
+                UpdateStatus();
             }
             if (stageView.HasValue)
                 DrawLiveCameraPreview(graphics, imageAttributes);
@@ -670,10 +749,10 @@ namespace BioImager
             }
         }
 
-        private void DrawStageTiles(Drawing.Graphics graphics, BioImage image, RectangleD bounds, ImageAttributes imageAttributes)
+        private int? DrawStageTiles(Drawing.Graphics graphics, BioImage image, RectangleD bounds, ImageAttributes imageAttributes)
         {
             ITileSchema? schema = image.OpenSlideBase?.Schema ?? image.SlideBase?.Schema;
-            if (schema == null || bounds.W <= 0 || bounds.H <= 0) return;
+            if (schema == null || schema.Resolutions.Count == 0 || bounds.W <= 0 || bounds.H <= 0) return null;
             if (image.OpenSlideBase == null)
                 SlideRenderer.NormalizeSlideSchemaOrigin(schema);
             RectangleD viewport = StageViewport();
@@ -681,7 +760,7 @@ namespace BioImager
             double top = Math.Clamp((viewport.Y - bounds.Y) / bounds.H, 0, 1);
             double right = Math.Clamp((viewport.X + viewport.W - bounds.X) / bounds.W, 0, 1);
             double bottom = Math.Clamp((viewport.Y + viewport.H - bounds.Y) / bounds.H, 0, 1);
-            if (right <= left || bottom <= top) return;
+            if (right <= left || bottom <= top) return null;
             var extent = schema.Extent;
             var fetchExtent = new Extent(extent.MinX + left * extent.Width,
                 extent.MaxY - bottom * extent.Height,
@@ -708,9 +787,49 @@ namespace BioImager
                     break;
                 level = levels[levelIndex + 1];
             }
-            int[] rgbSelection = StageRgbChannels(image);
             ZCT coordinate = image.Coordinate;
+            int[] rgbSelection = image.IsZarrSource && Mode is (ViewMode.Filtered or ViewMode.RGBImage)
+                ? ZarrChannelView.SelectDisplayChannels(image, coordinate.C,
+                    Mode == ViewMode.RGBImage ? SelectedRgbChannels(image) : null)
+                : StageRgbChannels(image);
             int selection = HashCode.Combine(rgbSelection[0], rgbSelection[1], rgbSelection[2]);
+            StageTileKey KeyFor(TileInfo tile) => new(image, level, tile.Index.Col, tile.Index.Row,
+                coordinate.Z, coordinate.C, coordinate.T, Mode, selection);
+
+            double offsetX = (bounds.X - viewport.X) / stageUnitsPerPixel;
+            double offsetY = (bounds.Y - viewport.Y) / stageUnitsPerPixel;
+            double scaleX = bounds.W / extent.Width / stageUnitsPerPixel;
+            double scaleY = bounds.H / extent.Height / stageUnitsPerPixel;
+            void DrawTile(StageTile tile)
+            {
+                // Round shared tile edges the same way at every zoom.
+                var area = tile.Extent;
+                var destination = Drawing.Rectangle.FromLTRB(
+                    (int)Math.Round(offsetX + (area.MinX - extent.MinX) * scaleX),
+                    (int)Math.Round(offsetY + (extent.MaxY - area.MaxY) * scaleY),
+                    (int)Math.Round(offsetX + (area.MaxX - extent.MinX) * scaleX),
+                    (int)Math.Round(offsetY + (extent.MaxY - area.MinY) * scaleY));
+                if (destination.Width > 0 && destination.Height > 0)
+                    graphics.DrawImage(tile.Bitmap, destination, 0, 0, tile.Bitmap.Width, tile.Bitmap.Height,
+                        Drawing.GraphicsUnit.Pixel, imageAttributes);
+            }
+
+            graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+            if (tiles.Any(tile => !stageTiles.ContainsKey(KeyFor(tile))))
+            {
+                // Fill gaps with cached pixels from the same plane and display settings while the requested level loads.
+                foreach (var (key, cached) in stageTiles.Where(entry =>
+                    ReferenceEquals(entry.Key.Image, image) && entry.Key.Level != level &&
+                    entry.Key.Z == coordinate.Z && entry.Key.C == coordinate.C && entry.Key.T == coordinate.T &&
+                    entry.Key.Mode == Mode && entry.Key.Channels == selection && schema.Resolutions.ContainsKey(entry.Key.Level) &&
+                    entry.Value.Extent.Intersects(fetchExtent))
+                    .OrderByDescending(entry => schema.Resolutions[entry.Key.Level].UnitsPerPixel))
+                {
+                    visibleStageTiles.Add(key);
+                    DrawTile(cached);
+                }
+            }
+
             foreach (TileInfo tile in tiles)
             {
                 var clipped = new Extent(Math.Max(tile.Extent.MinX, extent.MinX),
@@ -718,30 +837,10 @@ namespace BioImager
                     Math.Min(tile.Extent.MaxX, extent.MaxX),
                     Math.Min(tile.Extent.MaxY, extent.MaxY));
                 if (clipped.Width <= 0 || clipped.Height <= 0) continue;
-                // Map both edges from their schema coordinates. Neighbors then round
-                // their shared edge to the same screen pixel instead of leaving a gap.
-                RectangleD viewportBounds = StageViewport();
-                double scaleX = bounds.W / extent.Width / stageUnitsPerPixel;
-                double scaleY = bounds.H / extent.Height / stageUnitsPerPixel;
-                int leftPixel = (int)Math.Round((bounds.X - viewportBounds.X) / stageUnitsPerPixel +
-                    (clipped.MinX - extent.MinX) * scaleX);
-                int rightPixel = (int)Math.Round((bounds.X - viewportBounds.X) / stageUnitsPerPixel +
-                    (clipped.MaxX - extent.MinX) * scaleX);
-                int topPixel = (int)Math.Round((bounds.Y - viewportBounds.Y) / stageUnitsPerPixel +
-                    (extent.MaxY - clipped.MaxY) * scaleY);
-                int bottomPixel = (int)Math.Round((bounds.Y - viewportBounds.Y) / stageUnitsPerPixel +
-                    (extent.MaxY - clipped.MinY) * scaleY);
-                Drawing.Rectangle destination = Drawing.Rectangle.FromLTRB(leftPixel, topPixel,
-                    rightPixel, bottomPixel);
-                var key = new StageTileKey(image, level, tile.Index.Col, tile.Index.Row,
-                    coordinate.Z, coordinate.C, coordinate.T, Mode, selection);
-                if (stageTiles.TryGetValue(key, out Drawing.Bitmap? bitmap))
-                {
-                    if (destination.Width <= 0 || destination.Height <= 0) continue;
-                    graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-                    graphics.DrawImage(bitmap, destination, 0, 0, bitmap.Width, bitmap.Height,
-                        Drawing.GraphicsUnit.Pixel, imageAttributes);
-                }
+                var key = KeyFor(tile);
+                visibleStageTiles.Add(key);
+                if (stageTiles.TryGetValue(key, out StageTile cached))
+                    DrawTile(cached);
                 else if (pendingStageTiles.Add(key))
                 {
                     int width = (int)Math.Round(clipped.Width / schema.Resolutions[level].UnitsPerPixel);
@@ -750,6 +849,21 @@ namespace BioImager
                         rgbSelection, clipped, width, height);
                 }
             }
+            return tiles.Length > 0 ? level : null;
+        }
+
+        private void TrimStageTileCache()
+        {
+            if (stageTiles.Count <= MaxStageTiles)
+                return;
+
+            // The visible tiles and their fallbacks must survive even when they fill the cache.
+            foreach (StageTileKey key in stageTiles.Keys.Where(key => !visibleStageTiles.Contains(key))
+                .Take(stageTiles.Count - MaxStageTiles).ToArray())
+            {
+                stageTiles[key].Bitmap.Dispose();
+                stageTiles.Remove(key);
+            }
         }
 
         private async Task LoadStageTileAsync(BioImage image, ITileSchema schema, TileInfo tile,
@@ -757,25 +871,29 @@ namespace BioImager
             int width, int height)
         {
             bool entered = false;
+            int generation = stageTileGeneration;
+            bool IsCurrent() => generation == stageTileGeneration && !IsDisposed && !Disposing &&
+                StageCanvasMode && Images.Contains(image) && visibleStageTiles.Contains(key);
             try
             {
                 if (width <= 0 || height <= 0) return;
                 await stageTileFetches.WaitAsync();
                 entered = true;
+                // Finish collecting the viewport's tiles before checking whether this read is still needed.
+                await Task.Yield();
+                if (!IsCurrent()) return;
                 bool directZarr = image.IsZarrSource &&
                     key.Mode is (ViewMode.Filtered or ViewMode.RGBImage);
                 byte[]? pixels;
                 if (directZarr)
                 {
-                    int[] channels = key.Mode == ViewMode.RGBImage ? rgbSelection :
-                        new[] { coordinate.C, coordinate.C, coordinate.C };
                     double units = schema.Resolutions[key.Level].UnitsPerPixel;
                     int sourceX = (int)Math.Round((clipped.MinX - tile.Extent.MinX) / units);
                     int sourceY = (int)Math.Round((tile.Extent.MaxY - clipped.MaxY) / units);
                     pixels = await ZarrChannelView.ReadRgbTileAsync(image, key.Level,
                         tile.Index.Col * schema.GetTileWidth(key.Level) + sourceX,
                         tile.Index.Row * schema.GetTileHeight(key.Level) + sourceY,
-                        width, height, coordinate, channels);
+                        width, height, coordinate, rgbSelection);
                 }
                 else if (image.OpenSlideBase != null)
                 {
@@ -789,7 +907,7 @@ namespace BioImager
                 else if (image.SlideBase != null)
                     pixels = await image.SlideBase.GetTileAsync(tile, coordinate);
                 else return;
-                if (pixels == null || IsDisposed || !Images.Contains(image)) return;
+                if (pixels == null || !IsCurrent()) return;
                 double pixelUnits = schema.Resolutions[key.Level].UnitsPerPixel;
                 int tileWidth = (int)Math.Round(tile.Extent.Width / pixelUnits);
                 int tileHeight = (int)Math.Round(tile.Extent.Height / pixelUnits);
@@ -816,13 +934,7 @@ namespace BioImager
                     sourceHeight, width, height, directZarr, offsetX, offsetY);
                 if (key.Mode == ViewMode.RGBImage && !directZarr)
                     MaskRgbComponents(bitmap, rgbEnabled);
-                if (stageTiles.Count >= MaxStageTiles)
-                {
-                    var first = stageTiles.First();
-                    first.Value.Dispose();
-                    stageTiles.Remove(first.Key);
-                }
-                stageTiles[key] = bitmap;
+                stageTiles[key] = new StageTile(bitmap, clipped);
                 viewpanel.Invalidate();
             }
             catch (Exception error)
@@ -831,8 +943,9 @@ namespace BioImager
             }
             finally
             {
+                if (generation == stageTileGeneration)
+                    pendingStageTiles.Remove(key);
                 if (entered) stageTileFetches.Release();
-                pendingStageTiles.Remove(key);
             }
         }
 
@@ -916,6 +1029,7 @@ namespace BioImager
         {
             ++stageRasterVersion;
             ++stageCziGeneration;
+            ++stageTileGeneration;
             foreach (Drawing.Bitmap bitmap in stageRasters.Values) bitmap.Dispose();
             stageRasters.Clear();
             foreach (Drawing.Bitmap bitmap in stageRasterPreviews.Values) bitmap.Dispose();
@@ -923,11 +1037,13 @@ namespace BioImager
             stageCziRasterContents.Clear();
             pendingStageCziRasters.Clear();
             failedStageCziRasters.Clear();
-            foreach (Drawing.Bitmap bitmap in stageTiles.Values) bitmap.Dispose();
+            foreach (StageTile tile in stageTiles.Values) tile.Bitmap.Dispose();
             stageTiles.Clear();
+            visibleStageTiles.Clear();
             stagePlaneOrigins.Clear();
             capturedStageImages.Clear();
             pendingStageTiles.Clear();
+            stageDisplayedLevel = null;
         }
     }
 }

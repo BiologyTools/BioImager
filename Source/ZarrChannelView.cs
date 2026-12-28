@@ -2,6 +2,7 @@ using BioLib;
 using AForge;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using ZarrNET.Core.Helpers;
 using ZarrNET.Core.Nodes;
 using ZarrNET.Core.OmeZarr.Nodes;
@@ -19,11 +20,50 @@ namespace BioImager
             if (!image.IsZarrSource || image.levels == null || image.levels.Count == 0)
                 return;
             var level = image.levels[0];
-            int axis = Array.FindIndex(level.EffectiveAxes, a => string.Equals(a.Name, "c", StringComparison.OrdinalIgnoreCase));
-            int count = axis >= 0 ? checked((int)level.Shape[axis]) : 1;
+            int storedChannels = StoredChannelCount(level);
+            int samples = CameraSamplesPerChannel(image, storedChannels);
+            int count = storedChannels / samples;
             int bits = level.DataType.Equals("uint16", StringComparison.OrdinalIgnoreCase) ? 16 : 8;
             while (image.Channels.Count < count)
-                image.Channels.Add(new Channel(image.Channels.Count, bits, 1));
+                image.Channels.Add(new Channel(image.Channels.Count, bits, samples));
+        }
+
+        internal static int[] SelectDisplayChannels(BioImage image, int channel, int[]? rgbSelection)
+        {
+            int storedChannels = image.levels?.Count > 0 ? StoredChannelCount(image.levels[0]) : 1;
+            int samples = CameraSamplesPerChannel(image, storedChannels);
+            if (samples == 1)
+            {
+                int selected = Math.Clamp(channel, 0, Math.Max(0, image.SizeC - 1));
+                return rgbSelection ?? [selected, selected, selected];
+            }
+
+            // Camera RGB is stored as consecutive R, G, B samples per logical channel.
+            var storedSelection = new int[samples];
+            for (int component = 0; component < samples; component++)
+            {
+                int selected = rgbSelection?[component] ?? channel;
+                storedSelection[component] = selected < 0 ? -1
+                    : Math.Clamp(selected, 0, storedChannels / samples - 1) * samples + component;
+            }
+            return storedSelection;
+        }
+
+        private static int StoredChannelCount(ResolutionLevelNode level)
+        {
+            int axis = Array.FindIndex(level.EffectiveAxes, a => string.Equals(a.Name, "c", StringComparison.OrdinalIgnoreCase));
+            return axis >= 0 ? checked((int)level.Shape[axis]) : 1;
+        }
+
+        private static int CameraSamplesPerChannel(BioImage image, int storedChannels)
+        {
+            if (storedChannels < 3 || storedChannels % 3 != 0 ||
+                image.zarrReader?.RawAttributes is not { ValueKind: JsonValueKind.Object } attributes ||
+                !attributes.TryGetProperty("bioimager", out var camera) || camera.ValueKind != JsonValueKind.Object ||
+                !camera.TryGetProperty("samplesPerChannel", out var samples) || samples.ValueKind != JsonValueKind.Number)
+                return 1;
+
+            return samples.TryGetInt32(out int count) && count == 3 ? 3 : 1;
         }
 
         internal static async Task<byte[]> ReadRgbTileAsync(BioImage image, int levelIndex, int x, int y,
@@ -32,6 +72,70 @@ namespace BioImager
             var levels = image.Type == BioImage.ImageType.well && image.ZarrWellLevels.Count > 0
                 ? image.ZarrWellLevels[Math.Clamp(image.WellIndex, 0, image.ZarrWellLevels.Count - 1)]
                 : image.levels;
+            if ((uint)levelIndex >= (uint)levels.Count)
+            {
+                if (levels.Count == 0 || (uint)levelIndex >= (uint)image.Resolutions.Count)
+                    throw new ArgumentOutOfRangeException(nameof(levelIndex));
+                return await ReadPreviewRgbTileAsync(image, levels, levelIndex, x, y, width, height, coordinate, channels)
+                    .ConfigureAwait(false);
+            }
+
+            return await ReadStoredRgbTileAsync(image, levels, levelIndex, x, y, width, height, coordinate, channels)
+                .ConfigureAwait(false);
+        }
+
+        private static async Task<byte[]> ReadPreviewRgbTileAsync(BioImage image,
+            IReadOnlyList<ResolutionLevelNode> levels, int levelIndex, int x, int y,
+            int width, int height, ZCT coordinate, int[] channels)
+        {
+            int sourceIndex = levels.Count - 1;
+            var source = image.Resolutions[sourceIndex];
+            var target = image.Resolutions[levelIndex];
+            int firstColumn = (int)Math.Clamp(-(long)x, 0, width);
+            int firstRow = (int)Math.Clamp(-(long)y, 0, height);
+            int columns = (int)Math.Clamp((long)target.SizeX - x, 0, width);
+            int rows = (int)Math.Clamp((long)target.SizeY - y, 0, height);
+            var result = new byte[checked(width * height * 4)];
+            if (columns <= firstColumn || rows <= firstRow)
+                return result;
+
+            double scaleX = (double)source.SizeX / target.SizeX;
+            double scaleY = (double)source.SizeY / target.SizeY;
+            // A preview tile can span thousands of native pixels. Read bounded blocks
+            // and anchor sampling to the full level so adjacent tiles share one pixel grid.
+            const int maxSourceSide = 1024;
+            int blockColumns = Math.Max(1, (int)(maxSourceSide / scaleX));
+            int blockRows = Math.Max(1, (int)(maxSourceSide / scaleY));
+            int SampleX(int column) => Math.Min(source.SizeX - 1, (int)((x + column + 0.5) * scaleX));
+            int SampleY(int row) => Math.Min(source.SizeY - 1, (int)((y + row + 0.5) * scaleY));
+
+            for (int row = firstRow; row < rows; row += blockRows)
+            for (int column = firstColumn; column < columns; column += blockColumns)
+            {
+                int endRow = Math.Min(row + blockRows, rows);
+                int endColumn = Math.Min(column + blockColumns, columns);
+                int sourceX = SampleX(column), sourceY = SampleY(row);
+                int sourceWidth = SampleX(endColumn - 1) - sourceX + 1;
+                int sourceHeight = SampleY(endRow - 1) - sourceY + 1;
+                byte[] pixels = await ReadStoredRgbTileAsync(image, levels, sourceIndex, sourceX, sourceY,
+                    sourceWidth, sourceHeight, coordinate, channels).ConfigureAwait(false);
+                for (int destY = row; destY < endRow; destY++)
+                {
+                    int sourceRow = (SampleY(destY) - sourceY) * sourceWidth;
+                    for (int destX = column; destX < endColumn; destX++)
+                    {
+                        int sourceOffset = (sourceRow + SampleX(destX) - sourceX) * 4;
+                        pixels.AsSpan(sourceOffset, 4).CopyTo(result.AsSpan((destY * width + destX) * 4, 4));
+                    }
+                }
+            }
+            return result;
+        }
+
+        private static async Task<byte[]> ReadStoredRgbTileAsync(BioImage image,
+            IReadOnlyList<ResolutionLevelNode> levels, int levelIndex, int x, int y,
+            int width, int height, ZCT coordinate, int[] channels)
+        {
             var level = levels[levelIndex];
             int axisX = Array.FindIndex(level.EffectiveAxes, a => string.Equals(a.Name, "x", StringComparison.OrdinalIgnoreCase));
             int axisY = Array.FindIndex(level.EffectiveAxes, a => string.Equals(a.Name, "y", StringComparison.OrdinalIgnoreCase));
@@ -179,8 +283,6 @@ namespace BioImager
                 a => string.Equals(a.Name, "x", StringComparison.OrdinalIgnoreCase));
             int axisY = Array.FindIndex(level.EffectiveAxes,
                 a => string.Equals(a.Name, "y", StringComparison.OrdinalIgnoreCase));
-            int axisC = Array.FindIndex(level.EffectiveAxes,
-                a => string.Equals(a.Name, "c", StringComparison.OrdinalIgnoreCase));
             if (axisX < 0 || axisY < 0)
                 return;
 
@@ -190,7 +292,8 @@ namespace BioImager
             int height = Math.Min(levelHeight, HistogramSampleSide);
             int x = Math.Max(0, (levelWidth - width) / 2);
             int y = Math.Max(0, (levelHeight - height) / 2);
-            int sourceChannels = axisC >= 0 ? checked((int)level.Shape[axisC]) : 1;
+            int sourceChannels = StoredChannelCount(level);
+            int samples = CameraSamplesPerChannel(image, sourceChannels);
             bool sixteenBit = level.DataType.Equals("uint16", StringComparison.OrdinalIgnoreCase);
             if (!sixteenBit && !level.DataType.Equals("uint8", StringComparison.OrdinalIgnoreCase))
                 return;
@@ -234,7 +337,7 @@ namespace BioImager
                 var statistics = new Statistics[sampleCount];
                 for (int sample = 0; sample < sampleCount; sample++)
                 {
-                    int sourceChannel = sampleCount > 1 ? sample : i;
+                    int sourceChannel = samples == 3 ? i * samples + sample : sampleCount > 1 ? sample : i;
                     statistics[sample] = sourceStatistics[
                         Math.Clamp(sourceChannel, 0, sourceStatistics.Length - 1)];
                 }
