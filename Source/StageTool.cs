@@ -359,6 +359,7 @@ namespace BioImager
 
         internal static void TakeImageShortcut(Form? owner)
         {
+            using var captureTarget = TabsView.PinStageCaptureViewer();
             var (omeZarr, pyramidal) = GetShortcutFormat();
             if (omeZarr && Microscope.HasDirectCamera)
             {
@@ -376,6 +377,7 @@ namespace BioImager
 
         internal static void TakeZStackShortcut(Form? owner)
         {
+            using var captureTarget = TabsView.PinStageCaptureViewer();
             var (omeZarr, pyramidal) = GetShortcutFormat();
             try
             {
@@ -418,10 +420,12 @@ namespace BioImager
         private static void PresentSavedShortcut(Form? owner, string path, long? uncompressedBytes = null,
             CameraStackInterruptedException? interruption = null, bool singleImage = false)
         {
-            if (singleImage && App.tabsView is { IsHandleCreated: true, IsDisposed: false, Disposing: false } tabs)
+            bool omeZarr = path.EndsWith(".ome.zarr", StringComparison.OrdinalIgnoreCase);
+            if (omeZarr && (singleImage || TabsView.StageCaptureViewer != null) && interruption == null &&
+                App.tabsView is { IsHandleCreated: true, IsDisposed: false, Disposing: false } tabs)
             {
                 if (tabs.InvokeRequired)
-                    tabs.BeginInvoke((MethodInvoker)(() => PresentSavedShortcut(tabs, path, singleImage: true)));
+                    tabs.BeginInvoke((MethodInvoker)(() => PresentSavedShortcut(tabs, path, uncompressedBytes, singleImage: singleImage)));
                 else
                     _ = OpenSavedCaptureInViewerAsync(tabs, path, 0, true);
                 return;
@@ -436,7 +440,6 @@ namespace BioImager
                 MessageBox.Show(owner, $"{interruption.Message}{Environment.NewLine}{Environment.NewLine}{path}",
                     "Z-stack interrupted", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
-            bool omeZarr = path.EndsWith(".ome.zarr", StringComparison.OrdinalIgnoreCase);
             if (!omeZarr && uncompressedBytes is <= AutoOpenTiffStackBytes)
                 Microscope.OpenSavedTiffStack(path);
             else if (owner is { IsHandleCreated: true, IsDisposed: false, Disposing: false })
@@ -866,6 +869,7 @@ namespace BioImager
             CancellationTokenSource? finish = null, string stopLabel = "Stop and save time-lapse",
             string stopTip = "Finish any time point in progress and save the time-lapse.", bool? saveAsZarr = null, bool recovering = false)
         {
+            using var captureTarget = TabsView.PinStageCaptureViewer();
             bool zarr = saveAsZarr ?? zarrCapture.Checked;
             using var cancellation = zarr || cancellable ? new CancellationTokenSource() : null;
             string title = Text;

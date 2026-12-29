@@ -74,8 +74,26 @@ namespace BioImager
         internal static PointD SlideSize(BioImage slide)
         {
             var resolution = slide.Resolutions[0];
-            var pixel = LevelPixelSize(slide, 0);
-            return new PointD(resolution.SizeX * pixel.X, resolution.SizeY * pixel.Y);
+            return new PointD(resolution.SizeX * MicronsPerPixel(resolution.PhysicalSizeX),
+                resolution.SizeY * MicronsPerPixel(resolution.PhysicalSizeY));
+        }
+
+        internal static BruTile.ITileSchema? CreateNativeTileSchema(BioImage slide)
+        {
+            if (slide.openSlideImage is not { } native || slide.Resolutions.Count == 0)
+                return null;
+
+            var resolution = slide.Resolutions[0];
+            var schema = new BruTile.TileSchema
+            {
+                YAxis = BruTile.YAxis.OSM,
+                Extent = new BruTile.Extent(0, -resolution.SizeY, resolution.SizeX, 0),
+                OriginX = 0,
+                OriginY = 0
+            };
+            for (int level = 0; level < Math.Min(native.LevelCount, slide.Resolutions.Count); level++)
+                schema.Resolutions.Add(level, new BruTile.Resolution(level, native.GetLevelDownsample(level), TileSide, TileSide));
+            return schema;
         }
 
         private static double MicronsPerPixel(double value) => double.IsFinite(value) && value > 0 ? value : 1;

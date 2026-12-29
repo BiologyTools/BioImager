@@ -152,7 +152,8 @@ namespace BioImager
         }
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (msg.Msg == 0x0100 && App.tabsView?.HandleHistoryShortcut(keyData) == true)
+            if (msg.Msg == 0x0100 && App.tabsView is { } tabs &&
+                (tabs.HandleZarrSaveShortcut(keyData) || tabs.HandleHistoryShortcut(keyData)))
                 return true;
             const int WM_KEYDOWN = 0x0100;
             const int WM_KEYUP = 0x0101;
@@ -1753,6 +1754,7 @@ namespace BioImager
             if (!sharedFile)
                 App.tabsView?.UnregisterOpenedImage(this, image);
             Images.RemoveAt(i);
+            RemoveClosedZarrCaptures();
             ++zarrRgbRequest;
             if (Images.Count > 0)
             {
@@ -1789,6 +1791,7 @@ namespace BioImager
                 BioLib.Images.images.Remove(image);
                 ownedImages.Add(image);
             }
+            RemoveClosedZarrCaptures();
             ++zarrRgbRequest;
             if (Images.Count == 0)
             {
@@ -3247,9 +3250,7 @@ namespace BioImager
             if (e.Button == MouseButtons.Left)
             {
                 BioImage? hit = StageCanvasMode
-                    ? StageImagesForDisplay().OrderBy(b => ReferenceEquals(b, SelectedImage) ? 1 : 0)
-                        .ThenBy(b => UsesSlideRenderer(b) ? 0 : 1)
-                        .LastOrDefault(b => StageBounds(b).IntersectsWith(p))
+                    ? StageImagesForDisplay().LastOrDefault(b => StageBounds(b).IntersectsWith(p))
                     : Images.LastOrDefault(b => new RectangleD(b.Volume.Location.X, b.Volume.Location.Y,
                         b.Volume.Width, b.Volume.Height).IntersectsWith(p));
                 if (hit != null)
@@ -4527,8 +4528,9 @@ namespace BioImager
         {
             if (SelectedIndex < 0 || SelectedIndex >= Images.Count) return;
             var image = Images[SelectedIndex];
-            if (App.tabsView != null && !await App.tabsView.PrepareCloseDocumentsAsync([image])) return;
-            ImageView owner = App.tabsView?.FindOpenedImageOwner(this, image) ?? this;
+            var tabs = FindForm() as TabsView ?? App.tabsView;
+            if (tabs != null && !await tabs.PrepareCloseDocumentsAsync([image])) return;
+            ImageView owner = tabs?.FindOpenedImageOwner(this, image) ?? this;
             int index = owner.Images.IndexOf(image);
             if (index >= 0) owner.RemoveImage(index);
         }

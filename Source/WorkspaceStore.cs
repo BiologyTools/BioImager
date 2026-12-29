@@ -10,9 +10,12 @@ internal sealed record WorkspaceView(int Z, int C, int T, double OriginX, double
     int Mode, bool Masks, bool Red, bool Green, bool Blue, int[] Rgb, WorkspaceChannel[] Channels);
 internal sealed record WorkspaceChannel(int[] Min, int[] Max, string? Name = null, int? Emission = null,
     int? Excitation = null, bool? HasColor = null, uint Color = 0);
+internal sealed record WorkspaceZarrStageImage(string StorePath, ZarrStageLayer Placement, string? StoredImagePath,
+    bool PendingCapture);
 internal sealed record WorkspaceImage(string Id, AnnotationArchive.Source Source, string? AnnotationFile,
     string? PixelFile, bool DirtyAnnotations, bool DirtyPixels, WorkspaceView View,
-    int Group = 0, int Index = 0, bool Selected = true, string? SavedAnnotations = null, string? Name = null, bool Generated = false);
+    int Group = 0, int Index = 0, bool Selected = true, string? SavedAnnotations = null, string? Name = null, bool Generated = false,
+    WorkspaceZarrStageImage? ZarrStage = null);
 internal sealed record WorkspaceSession(int Version, DateTime SavedUtc, bool CleanExit,
     WorkspaceImage[] Images, string? ActiveImage);
 

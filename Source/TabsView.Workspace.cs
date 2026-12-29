@@ -53,10 +53,22 @@ public partial class TabsView
         {
             if (page.Controls.OfType<ImageView>().FirstOrDefault() is not { } viewer ||
                 !viewer.Images.Contains(image)) continue;
-            string title = ReferenceEquals(page, captureViewerTab) ? "Viewer" :
-                viewer.Images.Count == 1 ? Path.GetFileName(image.Filename) : page.Text.TrimEnd('*');
-            page.Text = title + (viewer.Images.Any(DocumentChanges.IsDirty) ? "*" : "");
+            UpdateTabDirtyTitle(page, viewer);
         }
+    }
+
+    internal void UpdateZarrStageTabTitle(ImageView viewer)
+    {
+        if (viewer.StageZarrStorePath != null && viewer.Parent is TabPage page)
+            UpdateTabDirtyTitle(page, viewer);
+    }
+
+    private void UpdateTabDirtyTitle(TabPage page, ImageView viewer)
+    {
+        string title = viewer.StageZarrStorePath is { } path ? Path.GetFileName(path) :
+            ReferenceEquals(page, captureViewerTab) ? "Viewer" :
+            viewer.Images.Count == 1 ? Path.GetFileName(viewer.Images[0].Filename) : page.Text.TrimEnd('*');
+        page.Text = title + (viewer.HasUnsavedZarrCaptures || viewer.Images.Any(DocumentChanges.IsDirty) ? "*" : "");
     }
 
     private async Task SaveWorkspaceAnnotationsAsync()
@@ -90,7 +102,13 @@ public partial class TabsView
     {
         App.tools?.FinishAnnotationGesture();
         if (forExit) discardedOnExit.Clear();
-        foreach (var image in images.Distinct().ToArray())
+        var closing = images.ToHashSet();
+        if (!await PrepareCloseZarrCapturesAsync(closing, forExit))
+        {
+            discardedOnExit.Clear();
+            return false;
+        }
+        foreach (var image in closing)
         {
             while (DocumentChanges.IsDirty(image))
             {

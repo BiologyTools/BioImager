@@ -69,16 +69,20 @@ internal static class WorkspaceRecovery
                         if (tabs.IsSharedOpenedFile(viewer, image)) continue;
                         if (excluded?.Contains(image) == true) continue;
                         if (AnnotationHistory.For(image).IsBusy) return false;
-                        string source = image.SourceFile;
+                        var stage = viewer.CaptureWorkspaceZarrStage(image);
+                        string? storedPath = DocumentChanges.PixelsDirty(image) ? null : stage?.StoredImagePath;
+                        string source = storedPath ?? image.SourceFile;
+                        if (stage != null && storedPath == null)
+                            stage = stage with { StoredImagePath = null };
                         if (!AnnotationArchive.IsRemote(source) && !string.IsNullOrWhiteSpace(source))
                             source = Path.GetFullPath(source);
                         string id = Guid.NewGuid().ToString("N");
                         bool associatedRaster = IsAssociatedRaster(image);
                         bool pyramid = image.isPyramidal && !associatedRaster;
-                        string? pixelFile = pyramid ? null : $"pixels-{id}" +
+                        string? pixelFile = storedPath != null || pyramid ? null : $"pixels-{id}" +
                             (associatedRaster ? ".png" : ".ome.tif");
                         string? copySource = null;
-                        if (pyramid && Exists(source) && source.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase))
+                        if (storedPath == null && pyramid && Exists(source) && source.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase))
                         {
                             pixelFile = $"pixels-{id}" + (Directory.Exists(source) ? ".zarr" : Path.GetExtension(source));
                             copySource = source;
@@ -89,9 +93,9 @@ internal static class WorkspaceRecovery
                         var sourceStamp = AnnotationArchive.Source.Capture(image, source);
                         var record = new WorkspaceImage(id, sourceStamp, $"annotations-{id}.bgannotations", pixelFile,
                             false, false, view, group, index, viewer.SelectedIndex == index,
-                            null, image.Filename, !Exists(source) && !AnnotationArchive.IsRemote(source));
+                            null, image.Filename, !Exists(source) && !AnnotationArchive.IsRemote(source), stage);
                         pending.Add(new(image, record, AnnotationArchive.Capture(image, source),
-                            pyramid ? null : CopyPixels(image), copySource));
+                            storedPath != null || pyramid ? null : CopyPixels(image), copySource));
                         if (ReferenceEquals(tabs, owner) && selectedTab && viewer.SelectedIndex == index) active = id;
                     }
                     group++;
@@ -185,76 +189,7 @@ internal static class WorkspaceRecovery
                 File.Move(candidate.Path, candidate.Path + ".dismissed", overwrite: true);
                 return;
             }
-            var errors = new List<string>();
-            var groups = new Dictionary<int, ImageView>();
-            var selected = new Dictionary<int, (BioImage Image, WorkspaceView View)>();
-            var savedAssociatedSources = candidate.Session.Images
-                .Where(item => item.PixelFile != null && IsAssociatedRaster(item))
-                .Select(item => item.Source.Path)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            int? activeGroup = null;
-            foreach (var item in candidate.Session.Images.OrderBy(i => i.Group).ThenBy(i => i.Index))
-            {
-                try
-                {
-                    string path = item.PixelFile == null ? item.Source.Path : WorkspaceStore.ResolveUnder(directory, item.PixelFile);
-                    if (item.PixelFile == null) item.Source.ValidateFile();
-                    bool associatedRaster = IsAssociatedRaster(item);
-                    BioImage image = associatedRaster
-                        ? OpenAssociatedRaster(path, item.Source.Path)
-                        : await BioImage.OpenFileAsync(path, item.PixelFile == null ? item.Source.Series : 0,
-                            tab: false, addToImages: false);
-                    if (associatedRaster && item.PixelFile?.EndsWith(".png", StringComparison.OrdinalIgnoreCase) == true &&
-                        IsNearlyBlank(image.Buffers[0]))
-                    {
-                        BioImage? fromSlide = RestoreAssociatedFromSlide(owner, item);
-                        if (fromSlide != null && !IsNearlyBlank(fromSlide.Buffers[0]))
-                        {
-                            image.Dispose();
-                            image = fromSlide;
-                        }
-                        else
-                            fromSlide?.Dispose();
-                    }
-                    image.Filename = item.Name ?? image.Filename;
-                    if (owner.HasTab(image))
-                        image.Filename = $"{Path.GetFileNameWithoutExtension(image.Filename)}-restored-{item.Id[..6]}{Path.GetExtension(image.Filename)}";
-                    if (groups.TryGetValue(item.Group, out var groupViewer))
-                        groupViewer.AddImage(image);
-                    else
-                    {
-                        owner.AddTab(image,
-                            includeAssociatedImages: !savedAssociatedSources.Contains(item.Source.Path),
-                            includeInStageViewer: !associatedRaster);
-                        groupViewer = owner.Viewer;
-                        groups.Add(item.Group, groupViewer);
-                    }
-                    Images.AddImage(image);
-                    string? annotation = item.AnnotationFile == null ? item.SavedAnnotations :
-                        WorkspaceStore.ResolveUnder(directory, item.AnnotationFile);
-                    if (annotation != null)
-                    {
-                        var archive = AnnotationArchive.Read(annotation);
-                        // Older OME-TIFF checkpoints could report a preview width
-                        // instead of the raster's real width. Empty archives need no
-                        // dimension validation; keep the original pixels intact.
-                        if (archive.Annotations.Length > 0 ||
-                            archive.Source.Width == image.SizeX && archive.Source.Height == image.SizeY)
-                        {
-                            archive.Apply(image);
-                            ImageView.RefreshAnnotationHistory(image);
-                        }
-                    }
-                    WorkspaceViewSettings.Apply(image, item.View);
-                    if (item.Selected) selected[item.Group] = (image, item.View);
-                    if (item.Id == candidate.Session.ActiveImage) activeGroup = item.Group;
-                }
-                catch (Exception error) { errors.Add($"{item.Source.Path}: {error.Message}"); }
-            }
-            foreach (var (group, state) in selected)
-                if (groups.TryGetValue(group, out var viewer)) RestoreView(viewer, state.Image, state.View);
-            if (activeGroup.HasValue && groups.TryGetValue(activeGroup.Value, out var active))
-                owner.SelectWorkspaceViewer(active);
+            var errors = await RestoreSessionImagesAsync(owner, candidate.Session, directory);
             if (errors.Count == 0)
             {
                 restoring = false;
@@ -269,6 +204,172 @@ internal static class WorkspaceRecovery
         }
         catch (Exception error) { ShowError(owner, error); }
         finally { restoring = false; }
+    }
+
+    internal static async Task<List<string>> RestoreSessionImagesAsync(TabsView owner, WorkspaceSession session, string directory)
+    {
+        var errors = new List<string>();
+        var selected = new List<(ImageView Viewer, BioImage Image, WorkspaceView View)>();
+        var savedAssociatedSources = session.Images.Where(item => item.PixelFile != null && IsAssociatedRaster(item))
+            .Select(item => item.Source.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        ImageView? active = null;
+        foreach (var group in session.Images.OrderBy(item => item.Group).ThenBy(item => item.Index).GroupBy(item => item.Group))
+        {
+            if (group.First().ZarrStage is { } stage)
+            {
+                try
+                {
+                    var entries = group.ToArray();
+                    var (viewer, images) = await RestoreZarrStageGroupAsync(owner, directory, entries, stage.StorePath);
+                    int index = Array.FindIndex(entries, item => item.Selected);
+                    if (index >= 0) selected.Add((viewer, images[index], entries[index].View));
+                    if (entries.Any(item => item.Id == session.ActiveImage)) active = viewer;
+                }
+                catch (Exception error) { errors.Add($"{stage.StorePath}: {error.Message}"); }
+                continue;
+            }
+
+            ImageView? groupViewer = null;
+            foreach (var item in group)
+            {
+                try
+                {
+                    BioImage image = await OpenCheckpointImageAsync(owner, directory, item);
+                    if (owner.HasTab(image))
+                        image.Filename = $"{Path.GetFileNameWithoutExtension(image.Filename)}-restored-{item.Id[..6]}{Path.GetExtension(image.Filename)}";
+                    if (groupViewer != null)
+                        groupViewer.AddImage(image);
+                    else
+                    {
+                        owner.AddTab(image, includeAssociatedImages: !savedAssociatedSources.Contains(item.Source.Path),
+                            includeInStageViewer: !IsAssociatedRaster(item));
+                        groupViewer = owner.Viewer;
+                    }
+                    Images.AddImage(image);
+                    ApplyCheckpoint(image, directory, item);
+                    if (item.Selected) selected.Add((groupViewer, image, item.View));
+                    if (item.Id == session.ActiveImage) active = groupViewer;
+                }
+                catch (Exception error) { errors.Add($"{item.Source.Path}: {error.Message}"); }
+            }
+        }
+        foreach (var (viewer, image, view) in selected)
+            RestoreView(viewer, image, view);
+        if (active != null)
+            owner.SelectWorkspaceViewer(active);
+        return errors;
+    }
+
+    private static async Task<(ImageView Viewer, BioImage[] Images)> RestoreZarrStageGroupAsync(TabsView owner,
+        string directory, WorkspaceImage[] entries, string storePath)
+    {
+        var collection = await TabsView.GetLocalZarrCollectionAsync(storePath);
+        if (collection?.Layout is not { } publishedLayout)
+            throw new InvalidDataException("The original OME-Zarr stage store is unavailable.");
+        var publishedPaths = collection.Value.Paths;
+        var published = publishedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (entries.Any(entry => entry.ZarrStage == null ||
+                !string.Equals(entry.ZarrStage.StorePath, storePath, StringComparison.OrdinalIgnoreCase) ||
+                entry.ZarrStage.StoredImagePath is { } path && !published.Contains(path)))
+            throw new InvalidDataException("The saved stage tab does not match the OME-Zarr store.");
+
+        var committedCaptures = publishedLayout.GetCaptureIndices();
+        var layers = new ZarrStageLayer[entries.Length];
+        var paths = new string?[entries.Length];
+        var images = new List<BioImage>(entries.Length);
+        var pending = new HashSet<BioImage>();
+        try
+        {
+            for (int i = 0; i < entries.Length; i++)
+            {
+                var item = entries[i];
+                var stage = item.ZarrStage!;
+                paths[i] = stage.StoredImagePath;
+                layers[i] = stage.Placement;
+                bool stillPending = stage.PendingCapture;
+                string? committedPath = null;
+                if (stillPending)
+                {
+                    // Legacy checkpoints already have a stable entry ID to use on subsequent replays.
+                    Guid id = stage.Placement.CaptureId ??
+                        (Guid.TryParseExact(item.Id, "N", out Guid legacyId) ? legacyId : Guid.NewGuid());
+                    if (committedCaptures.TryGetValue(id, out int index))
+                    {
+                        committedPath = paths[i] = publishedPaths[index];
+                        layers[i] = publishedLayout.Layers[index];
+                        stillPending = false;
+                    }
+                    else
+                        layers[i] = stage.Placement with { CaptureId = id };
+                }
+
+                BioImage image = await OpenCheckpointImageAsync(owner, directory, item, committedPath);
+                images.Add(image);
+                ApplyCheckpoint(image, directory, item);
+                if (stillPending)
+                    pending.Add(image);
+            }
+            var layout = new ZarrStageLayout(1, layers);
+            layout.Validate(entries.Length);
+            var viewer = owner.AddZarrStageTab(storePath, images, layout, paths, pending);
+            foreach (var image in images)
+                Images.AddImage(image);
+            return (viewer, images.ToArray());
+        }
+        catch
+        {
+            foreach (var image in images)
+                image.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<BioImage> OpenCheckpointImageAsync(TabsView owner, string directory, WorkspaceImage item,
+        string? committedPath = null)
+    {
+        if (committedPath != null)
+        {
+            var committed = await TabsView.OpenZarrImageAsync(committedPath);
+            committed.Filename = item.Name ?? committed.Filename;
+            return committed;
+        }
+        string path = item.PixelFile == null ? item.Source.Path : WorkspaceStore.ResolveUnder(directory, item.PixelFile);
+        if (item.PixelFile == null) item.Source.ValidateFile();
+        bool associated = IsAssociatedRaster(item);
+        BioImage image = associated ? OpenAssociatedRaster(path, item.Source.Path)
+            : item.ZarrStage != null && Directory.Exists(path) ? await TabsView.OpenZarrImageAsync(path)
+            : await BioImage.OpenFileAsync(path, item.PixelFile == null ? item.Source.Series : 0, tab: false, addToImages: false);
+        if (image == null)
+            throw new InvalidDataException("The checkpoint file did not contain a readable image.");
+        if (associated && item.PixelFile?.EndsWith(".png", StringComparison.OrdinalIgnoreCase) == true && IsNearlyBlank(image.Buffers[0]))
+        {
+            BioImage? fromSlide = RestoreAssociatedFromSlide(owner, item);
+            if (fromSlide != null && !IsNearlyBlank(fromSlide.Buffers[0]))
+            {
+                image.Dispose();
+                image = fromSlide;
+            }
+            else
+                fromSlide?.Dispose();
+        }
+        image.Filename = item.Name ?? image.Filename;
+        return image;
+    }
+
+    private static void ApplyCheckpoint(BioImage image, string directory, WorkspaceImage item)
+    {
+        string? annotation = item.AnnotationFile == null ? item.SavedAnnotations : WorkspaceStore.ResolveUnder(directory, item.AnnotationFile);
+        if (annotation != null)
+        {
+            var archive = AnnotationArchive.Read(annotation);
+            // Older OME-TIFF checkpoints can report preview dimensions. An empty archive has no coordinates to validate.
+            if (archive.Annotations.Length > 0 || archive.Source.Width == image.SizeX && archive.Source.Height == image.SizeY)
+            {
+                archive.Apply(image);
+                ImageView.RefreshAnnotationHistory(image);
+            }
+        }
+        WorkspaceViewSettings.Apply(image, item.View);
     }
 
     private static WorkspaceView CaptureView(ImageView viewer, BioImage image)
@@ -298,6 +399,11 @@ internal static class WorkspaceRecovery
         viewer.SelectedIndex = index;
         viewer.SetCoordinate(view.Z, view.C, view.T);
         if (Enum.IsDefined(typeof(ImageView.ViewMode), view.Mode)) viewer.Mode = (ImageView.ViewMode)view.Mode;
+        if (viewer.StageCanvasMode)
+        {
+            viewer.UpdateView();
+            return;
+        }
         if (double.IsFinite(view.Resolution) && view.Resolution > 0) viewer.Resolution = view.Resolution;
         if (double.IsFinite(view.PyramidX) && double.IsFinite(view.PyramidY))
             image.PyramidalOrigin = new PointD(view.PyramidX, view.PyramidY);

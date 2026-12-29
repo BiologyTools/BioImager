@@ -75,8 +75,8 @@ public partial class TabsView
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         // Text editors retain their own undo stack while they have focus.
-        if (msg.Msg == 0x0100 && ActiveControl is not TextBoxBase && ActiveControl is not ComboBox &&
-            HandleHistoryShortcut(keyData))
+        if (msg.Msg == 0x0100 && (HandleZarrSaveShortcut(keyData) ||
+            (ActiveControl is not TextBoxBase && ActiveControl is not ComboBox && HandleHistoryShortcut(keyData))))
             return true;
         return base.ProcessCmdKey(ref msg, keyData);
     }

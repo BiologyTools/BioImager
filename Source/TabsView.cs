@@ -194,13 +194,15 @@ namespace BioImager
         /// <summary>Add an acquired image to the persistent Viewer tab rather than creating an image tab.</summary>
         public void AddCapturedImage(BioImage image) => AddCapturedImage(image, newTab: false);
 
-        internal void AddCapturedImage(BioImage image, bool newTab)
+        internal void AddCapturedImage(BioImage image, bool newTab) => AddCapturedImage(image, newTab, StageCaptureViewer);
+
+        private void AddCapturedImage(BioImage image, bool newTab, ImageView? stageTarget)
         {
             if (image == null || IsDisposed || Disposing)
                 return;
             if (IsHandleCreated && InvokeRequired)
             {
-                Invoke((MethodInvoker)(() => AddCapturedImage(image, newTab)));
+                Invoke((MethodInvoker)(() => AddCapturedImage(image, newTab, stageTarget)));
                 return;
             }
             if (newTab)
@@ -210,6 +212,14 @@ namespace BioImager
                     AddTabCore(image, includeInStageViewer: false);
                     Images.AddImage(image);
                 }
+                return;
+            }
+            if (stageTarget is { IsDisposed: false, Disposing: false, Parent: TabPage page } && tabControl.TabPages.Contains(page))
+            {
+                stageTarget.AddZarrStageCapture(image);
+                Images.AddImage(image);
+                App.viewer = Viewer;
+                stageTarget.Refresh();
                 return;
             }
             var target = EnsureSharedViewer();
@@ -263,6 +273,8 @@ namespace BioImager
 
         internal void RegisterOpenedImage(ImageView owner, BioImage image)
         {
+            if (owner.StageZarrStorePath != null)
+                return;
             foreach (TabPage page in tabControl.TabPages)
             {
                 if (ReferenceEquals(page, captureViewerTab) ||
@@ -511,6 +523,7 @@ namespace BioImager
             App.tabsView = this;
             InitializeHistoryUi();
             InitializeWorkspaceUi();
+            InitializeZarrCaptureSave();
             Plugins.Initialize();
             string a = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
             foreach (char c in a)
@@ -776,7 +789,8 @@ namespace BioImager
         {
             if (e.KeyCode == Keys.S && e.Control)
             {
-                saveToolStripMenuItem.PerformClick();
+                if (!HandleZarrSaveShortcut(e.KeyData))
+                    saveToolStripMenuItem.PerformClick();
             }
             else
                 if (e.KeyCode == Keys.O && e.Control)
@@ -1228,6 +1242,8 @@ namespace BioImager
                 var ownedImages = v.Images.Where(image =>
                     !(closingCaptureViewer && openedFilesInViewer.Contains(image))).ToArray();
                 if (!await PrepareCloseDocumentsAsync(ownedImages) || !tabControl.TabPages.Contains(page))
+                    return;
+                if (v.StageZarrStorePath != null && v.Images.Except(ownedImages).Any())
                     return;
                 if (closingCaptureViewer)
                 {
@@ -2117,18 +2133,20 @@ namespace BioImager
             zarrMenuItem.Enabled = false;
             try
             {
-                string path = folderBrowserDialog.SelectedPath;
-                string[]? series = await GetLocalZarrSeriesPathsAsync(path);
-                if (series == null)
+                string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderBrowserDialog.SelectedPath));
+                var collection = await GetLocalZarrCollectionAsync(path);
+                if (collection == null)
                 {
                     AddTab(await OpenZarrImageAsync(path));
                     return;
                 }
+                var (series, stageLayout) = collection.Value;
 
                 foreach (TabPage page in tabControl.TabPages)
                 {
                     if (page == captureViewerTab || page.Controls.Count == 0 || page.Controls[0] is not ImageView view ||
-                        !series.SequenceEqual(view.Images.Select(image => image.SourceFile), StringComparer.OrdinalIgnoreCase))
+                        (!string.Equals(path, view.StageZarrStorePath, StringComparison.OrdinalIgnoreCase) &&
+                            !series.SequenceEqual(view.Images.Select(image => image.SourceFile), StringComparer.OrdinalIgnoreCase)))
                         continue;
                     tabControl.SelectedTab = page;
                     return;
@@ -2159,6 +2177,11 @@ namespace BioImager
                         image.Dispose();
                     return;
                 }
+                if (stageLayout != null)
+                {
+                    AddZarrStageTab(path, images, stageLayout, series);
+                    return;
+                }
                 AddTabCore(images[0]);
                 tabControl.SelectedTab!.Text = name;
                 ImageView viewer = Viewer;
@@ -2178,13 +2201,22 @@ namespace BioImager
             }
         }
 
-        internal static async Task<string[]?> GetLocalZarrSeriesPathsAsync(string path)
+        internal static async Task<(string[] Paths, ZarrStageLayout? Layout)?> GetLocalZarrCollectionAsync(string path)
         {
             await using var reader = await OmeZarrReader.OpenAsync(path);
             if (reader.RootNodeType != OmeAttributesParser.OmeNodeType.Bioformats2RawCollection)
                 return null;
 
-            var series = await reader.AsBioformats2RawCollection().DiscoverSeriesPathsAsync();
+            System.Text.Json.JsonElement? omeAttributes = null;
+            string manifest = Path.Combine(path, "OME", "zarr.json");
+            if (File.Exists(manifest))
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(manifest));
+                if (document.RootElement.TryGetProperty("attributes", out var attributes))
+                    omeAttributes = attributes.Clone();
+            }
+            IReadOnlyList<string> series = (IReadOnlyList<string>?)ZarrStageLayout.ReadSeries(omeAttributes)
+                ?? await reader.AsBioformats2RawCollection().DiscoverSeriesPathsAsync();
             if (series.Count == 0)
                 throw new InvalidDataException("The OME-Zarr collection has no images.");
 
@@ -2196,10 +2228,24 @@ namespace BioImager
                     throw new InvalidDataException($"Invalid OME-Zarr image path '{series[i]}'.");
                 paths[i] = Path.Combine(path, Path.Combine(parts));
             }
-            return paths;
+            return (paths, ZarrStageLayout.Read(omeAttributes, paths.Length) ?? ZarrStageLayout.Read(reader.RawAttributes, paths.Length));
         }
 
-        private static Task<BioImage> OpenZarrImageAsync(string path) =>
+        internal ImageView AddZarrStageTab(string path, IReadOnlyList<BioImage> images, ZarrStageLayout layout,
+            IReadOnlyList<string?> storedPaths, IReadOnlySet<BioImage>? pendingCaptures = null)
+        {
+            var viewer = new ImageView { Dock = DockStyle.Fill, StageZarrStorePath = path, ShowStage = true };
+            viewer.RestoreZarrStageLayout(images, layout, storedPaths, pendingCaptures);
+            var page = new TabPage(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)));
+            page.Controls.Add(viewer);
+            tabControl.TabPages.Add(page);
+            tabControl.SelectedTab = page;
+            viewer.FitAllStageImages();
+            UpdateZarrStageTabTitle(viewer);
+            return viewer;
+        }
+
+        internal static Task<BioImage> OpenZarrImageAsync(string path) =>
             BioImage.OpenURL(path, new ZCT(0, 0, 0), 0, 0, 256, 256);
 
         private async void uriMenuItem_Click(object sender, EventArgs e)

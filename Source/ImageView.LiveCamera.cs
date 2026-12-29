@@ -48,7 +48,7 @@ namespace BioImager
             if (liveCameraPreviewMenu == null)
                 return;
 
-            BioImage? slide = ShowStage ? Microscope.LiveSimulatedSlide : null;
+            BioImage? slide = ShowStage && StageZarrStorePath == null ? Microscope.LiveSimulatedSlide : null;
             liveCameraPreviewMenu.Available = slide != null;
             if (slide == null || !liveCameraPreviewMenu.Checked || !ValidStageView(field))
             {

@@ -1308,6 +1308,24 @@ namespace BioImager
             }
         }
 
+        internal static BruTile.ITileSchema? GetSimulatedSlideSchema(BioImage source)
+        {
+            lock (simulatedCameraSourceSync)
+                return ReferenceEquals(source, LiveSimulatedSlide) ? SimulatedSlideCamera.CreateNativeTileSchema(source) : null;
+        }
+
+        internal static byte[]? ReadSimulatedSlideTile(BioImage source, int level, int x, int y, int width, int height)
+        {
+            lock (simulatedCameraSourceSync)
+            {
+                if (!ReferenceEquals(source, LiveSimulatedSlide) || source.openSlideImage is not { } native)
+                    return null;
+
+                double downsample = native.GetLevelDownsample(level);
+                return native.ReadRegion(level, (long)Math.Round(x * downsample), (long)Math.Round(y * downsample), width, height);
+            }
+        }
+
         internal static CameraFrameSize? ReadCameraFrameSize()
         {
             if (IsCameraAcquiring)
@@ -1324,7 +1342,7 @@ namespace BioImager
 
                 if (Properties.Settings.Default.SimulateCamera)
                 {
-                    var source = MicroscopeSetup.simImage;
+                    var source = TabsView.StageCaptureViewer?.SavedStageBackground?.Image ?? MicroscopeSetup.simImage;
                     if (source != null && SimulatedSlideCamera.IsSlide(source) && source.Resolutions.Count > 0)
                         return SimulatedSlideCamera.FrameSize;
                     if (source == null || source.Buffers.Count == 0 || source.SizeC <= 0)
@@ -1573,14 +1591,23 @@ namespace BioImager
 
         internal static RectangleD? GetSimulatedPyramidScanBounds(PointD? origin = null)
         {
-            if (LiveSimulatedSlide is not { Resolutions.Count: > 0 } slide)
+            if (!Properties.Settings.Default.SimulateCamera || Properties.Settings.Default.PMicroscope)
                 return null;
 
+            RectangleD bounds;
+            if (TabsView.StageCaptureViewer?.SavedStageBackground is { } background)
+                bounds = background.Bounds;
+            else if (LiveSimulatedSlide is { Resolutions.Count: > 0 } slide)
+            {
+                PointD size = SimulatedSlideCamera.SlideSize(slide);
+                bounds = new RectangleD(0, 0, size.X, size.Y);
+            }
+            else return null;
+
             PointD start = origin ?? ReadScanStagePosition();
-            PointD size = SimulatedSlideCamera.SlideSize(slide);
             return new RectangleD(start.X, start.Y,
-                start.X >= 0 && start.X < size.X ? size.X - start.X : 0,
-                start.Y >= 0 && start.Y < size.Y ? size.Y - start.Y : 0);
+                start.X >= bounds.X && start.X < bounds.X + bounds.W ? bounds.X + bounds.W - start.X : 0,
+                start.Y >= bounds.Y && start.Y < bounds.Y + bounds.H ? bounds.Y + bounds.H - start.Y : 0);
         }
 
         internal static IReadOnlyList<Objectives.Objective> GetObjectivePyramidObjectives()
@@ -2549,14 +2576,29 @@ namespace BioImager
             {
                 lock (simulatedCameraSourceSync)
                 {
-                    var source = MicroscopeSetup.simImage
+                    var savedBackground = TabsView.StageCaptureViewer?.SavedStageBackground;
+                    var source = savedBackground?.Image ?? MicroscopeSetup.simImage
                         ?? throw new InvalidOperationException("Select a simulated camera image in Microscope Setup.");
                     bool useSlide = SimulatedSlideCamera.IsSlide(source);
                     if (useSlide ? source.Resolutions.Count == 0 : source.Buffers.Count == 0)
                         throw new InvalidOperationException("The simulated camera image has no readable pixels.");
 
                     if (useSlide)
-                        image.Buffers.Add(SimulatedSlideCamera.Capture(source, name, field));
+                    {
+                        RectangleD sourceField = field;
+                        if (savedBackground is { } background)
+                        {
+                            RectangleD bounds = background.Bounds;
+                            PointD raster = SimulatedSlideCamera.SlideSize(source);
+                            double scaleX = raster.X / bounds.W, scaleY = raster.Y / bounds.H;
+                            sourceField = new RectangleD((field.X - bounds.X) * scaleX, (field.Y - bounds.Y) * scaleY,
+                                field.W * scaleX, field.H * scaleY);
+                        }
+                        // The file-backed reader uses async I/O. Run it off the UI context for synchronous captures.
+                        image.Buffers.Add(SynchronizationContext.Current != null && source.openSlideImage == null
+                            ? Task.Run(() => SimulatedSlideCamera.Capture(source, name, sourceField)).GetAwaiter().GetResult()
+                            : SimulatedSlideCamera.Capture(source, name, sourceField));
+                    }
                     else
                     {
                         for (int c = 0; c < source.SizeC; c++)
@@ -2738,7 +2780,8 @@ namespace BioImager
                 System.Diagnostics.Trace.WriteLine($"Could not read the current objective view size: {error.Message}");
             }
             if (!(viewSize.X > 0 && viewSize.Y > 0 && double.IsFinite(viewSize.X) && double.IsFinite(viewSize.Y)) &&
-                Properties.Settings.Default.SimulateCamera && MicroscopeSetup.simImage is { } slide &&
+                Properties.Settings.Default.SimulateCamera &&
+                (TabsView.StageCaptureViewer?.SavedStageBackground?.Image ?? MicroscopeSetup.simImage) is { } slide &&
                 SimulatedSlideCamera.IsSlide(slide) && slide.Resolutions.Count > 0)
                 return SimulatedSlideCamera.NativeFieldSize(slide);
             return viewSize;

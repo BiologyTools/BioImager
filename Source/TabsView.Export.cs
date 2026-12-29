@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using AForge;
 using BioLib;
 using BioImage = BioLib.BioImage;
 
@@ -61,7 +63,9 @@ public partial class TabsView
 
     private async void saveZarrToolStripMenuItem_Click(object sender, EventArgs e)
     {
-        BioImage[] images = Viewer?.Images.ToArray() ?? [];
+        var viewer = Viewer;
+        (BioImage[] images, ZarrStageLayout? stageLayout) = viewer is { StageCanvasMode: true }
+            ? viewer.CaptureZarrStageLayout() : (viewer?.Images.ToArray() ?? [], null);
         if (images.Length == 0)
             return;
 
@@ -86,7 +90,7 @@ public partial class TabsView
         StartProgress("Saving tab as OME-Zarr", "Saving");
         try
         {
-            await SaveZarrTabAsync(images, dialog.FileName);
+            await SaveZarrTabAsync(images, dialog.FileName, stageLayout);
         }
         catch (Exception ex)
         {
@@ -99,10 +103,11 @@ public partial class TabsView
         }
     }
 
-    internal static async Task SaveZarrTabAsync(IReadOnlyList<BioImage> images, string destination)
+    internal static async Task SaveZarrTabAsync(IReadOnlyList<BioImage> images, string destination, ZarrStageLayout? stageLayout = null)
     {
         if (images.Count == 0)
             throw new ArgumentException("The tab has no images to save.", nameof(images));
+        stageLayout?.Validate(images.Count);
 
         destination = Path.GetFullPath(destination);
         if (!destination.EndsWith(".ome.zarr", StringComparison.OrdinalIgnoreCase))
@@ -114,7 +119,7 @@ public partial class TabsView
             ".bioimager-save-" + Guid.NewGuid().ToString("N") + ".ome.zarr");
         try
         {
-            if (images.Count == 1)
+            if (images.Count == 1 && stageLayout == null)
             {
                 await SaveZarrImageAsync(images[0], staging);
             }
@@ -126,39 +131,32 @@ public partial class TabsView
                 {
                     BioImage.Status = $"Saving image {i + 1} of {images.Count}";
                     series[i] = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    await SaveZarrImageAsync(images[i], Path.Combine(staging, series[i]));
+                    await SaveZarrImageAsync(images[i], Path.Combine(staging, series[i]), stageLayout?.Layers[i]);
                 }
 
+                var attributes = new Dictionary<string, object>
+                {
+                    ["ome"] = new Dictionary<string, object> { ["version"] = "0.5", ["bioformats2raw.layout"] = 3 }
+                };
                 await File.WriteAllTextAsync(Path.Combine(staging, "zarr.json"),
                     JsonSerializer.Serialize(new
                     {
                         zarr_format = 3,
                         node_type = "group",
-                        attributes = new
-                        {
-                            ome = new Dictionary<string, object>
-                            {
-                                ["version"] = "0.5",
-                                ["bioformats2raw.layout"] = 3
-                            }
-                        }
-                    }));
+                        attributes
+                    }, ZarrStageLayout.JsonOptions));
                 string omeGroup = Path.Combine(staging, "OME");
                 Directory.CreateDirectory(omeGroup);
+                var seriesAttributes = new Dictionary<string, object> { ["ome"] = new { version = "0.5", series } };
+                if (stageLayout != null)
+                    seriesAttributes["bioimager"] = new { stageLayout };
                 await File.WriteAllTextAsync(Path.Combine(omeGroup, "zarr.json"),
                     JsonSerializer.Serialize(new
                     {
                         zarr_format = 3,
                         node_type = "group",
-                        attributes = new
-                        {
-                            ome = new
-                            {
-                                version = "0.5",
-                                series
-                            }
-                        }
-                    }));
+                        attributes = seriesAttributes
+                    }, ZarrStageLayout.JsonOptions));
             }
 
             // Publish only after every image and collection metadata has been written.
@@ -173,21 +171,29 @@ public partial class TabsView
         }
     }
 
-    private static async Task SaveZarrImageAsync(BioImage image, string destination)
+    private static async Task SaveZarrImageAsync(BioImage image, string destination, ZarrStageLayer? placement = null)
     {
+        string source = image.SourceFile;
+        bool pixelsDirty = DocumentChanges.PixelsDirty(image);
+        if (image.IsZarrSource && !pixelsDirty && Directory.Exists(source) && TryReadZarrGroupKind(source, out bool isCollection))
+        {
+            if (isCollection)
+                throw new InvalidOperationException($"{image.Filename} belongs to a multi-image Zarr collection. Open its image group before exporting it separately.");
+            await Task.Run(() => CopyZarrGroup(source, destination));
+            return;
+        }
+
         bool completePlanes = HasCompleteImagePlanes(image);
         bool needsSource = image.Resolutions.Count > 1 || !completePlanes;
         if (needsSource)
         {
-            if (DocumentChanges.PixelsDirty(image))
+            if (pixelsDirty)
                 throw new InvalidOperationException($"{image.Filename} has edited pixels that cannot be read from its source pyramid.");
 
-            string source = image.SourceFile;
-            if (Directory.Exists(source) && TryReadZarrGroupKind(source, out bool isCollection))
+            if (File.Exists(source) && (image.openSlideImage != null || image.OpenSlideBase != null))
             {
-                if (isCollection)
-                    throw new InvalidOperationException($"{image.Filename} belongs to a multi-image Zarr collection. Open its image group before exporting it separately.");
-                CopyZarrGroup(source, destination);
+                await Task.Run(() => ZarrWholeSlideExport.SaveAsync(image, destination, placement));
+                await WriteGeneratedZarrMetadataAsync(destination, placement, (3, [Path.GetFileNameWithoutExtension(image.Filename)]));
                 return;
             }
             if (Directory.Exists(source) || (File.Exists(source) && IsOmeTiffPath(source)))
@@ -199,6 +205,7 @@ public partial class TabsView
                 {
                     await preview.ExportAsync(exportPath, null, CancellationToken.None,
                         preservePyramid: preview.CanPreserveExportPyramid);
+                    await WriteGeneratedZarrMetadataAsync(exportPath, placement);
                     Directory.Move(exportPath, destination);
                 }
                 finally
@@ -213,6 +220,58 @@ public partial class TabsView
         }
 
         await BioImage.SaveOMEZarr([image], destination);
+        string[] names = Enumerable.Range(0, image.SizeC).Select(c =>
+            c < image.Channels.Count && !string.IsNullOrWhiteSpace(image.Channels[c].Name)
+                ? image.Channels[c].Name : $"Channel {c + 1}").ToArray();
+        PixelFormat format = image.Resolutions.Count > 0 ? image.Resolutions[0].PixelFormat : image.Buffers[0].PixelFormat;
+        bool packed = format is PixelFormat.Format24bppRgb or PixelFormat.Format32bppRgb or PixelFormat.Format32bppArgb or
+            PixelFormat.Format32bppPArgb or PixelFormat.Format48bppRgb or PixelFormat.Format64bppArgb or PixelFormat.Format64bppPArgb;
+        await WriteGeneratedZarrMetadataAsync(destination, placement, (packed ? 3 : 1, names));
+    }
+
+    private static async Task WriteGeneratedZarrMetadataAsync(string destination, ZarrStageLayer? placement,
+        (int Samples, string[] Names)? channelLayout = null)
+    {
+        var position = placement is { Positioned: true } or { Background: true } ? placement : null;
+        if (position == null && channelLayout == null)
+            return;
+
+        string path = Path.Combine(destination, "zarr.json");
+        var metadata = JsonNode.Parse(await File.ReadAllTextAsync(path));
+        if (metadata?["attributes"] is not JsonObject attributes)
+            throw new InvalidDataException("The exported OME-Zarr image has no attributes.");
+        if (channelLayout is { } channels)
+        {
+            if (attributes["bioimager"] is not JsonObject imageAttributes)
+            {
+                imageAttributes = new JsonObject();
+                attributes["bioimager"] = imageAttributes;
+            }
+            imageAttributes["samplesPerChannel"] = channels.Samples;
+            imageAttributes["cameraChannelNames"] = JsonSerializer.SerializeToNode(channels.Names);
+        }
+        if (position != null)
+        {
+            // All image writers used here emit TCZYX arrays. Keep any existing time and Z translation.
+            if (attributes["ome"]?["multiscales"]?[0]?["datasets"] is not JsonArray datasets)
+                throw new InvalidDataException("The exported OME-Zarr image has no multiscale datasets.");
+            foreach (var dataset in datasets)
+            {
+                if (dataset?["coordinateTransformations"] is not JsonArray transforms)
+                    throw new InvalidDataException("The exported OME-Zarr image has no coordinate transformations.");
+                var translation = transforms.FirstOrDefault(transform => (string?)transform?["type"] == "translation");
+                if (translation == null)
+                {
+                    transforms.Add(new JsonObject { ["type"] = "translation", ["translation"] = new JsonArray(0, 0, 0, position.Y, position.X) });
+                }
+                else if (translation["translation"] is JsonArray values && values.Count == 5)
+                {
+                    values[3] = position.Y;
+                    values[4] = position.X;
+                }
+            }
+        }
+        await File.WriteAllTextAsync(path, metadata.ToJsonString());
     }
 
     private static bool TryReadZarrGroupKind(string path, out bool isCollection)
