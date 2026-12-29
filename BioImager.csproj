@@ -20,8 +20,8 @@
     <RepositoryUrl>https://github.com/BiologyTools/BioImager</RepositoryUrl>
     <PackageLicenseFile></PackageLicenseFile>
     <PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
-    <PackageReleaseNotes>BioImager 5.0 adds local and remote OME-Zarr support, GPU-accelerated multiscale viewing, improved whole-slide navigation and overviews, coordinate-aware Z/C/T and RGB rendering, refreshed histogram tools, more reliable ROI editing and display, and Fiji.NET integration.</PackageReleaseNotes>
-    <Platforms>AnyCPU;x86;x64</Platforms>
+	  <PackageReleaseNotes>BioImager 5.1 adds OME-Zarr stage sessions that preserve whole-slide backgrounds, image positions, and physical scale. Reopen a session and append captures with Ctrl+S. Acquire Z-stacks, time-lapses, tiled scans, and objective pyramids in OME-TIFF or OME-Zarr, with recovery for supported interrupted acquisitions. The Viewer keeps low-resolution previews visible while detail tiles load and preserves the slide and capture preview during acquisition refreshes. This release also adds workspace recovery, annotation undo and redo, drag-and-drop image opening, and Fiji commands for one or all pyramid levels.</PackageReleaseNotes>
+	<Platforms>AnyCPU;x86;x64</Platforms>
     <ApplicationIcon>Bio.ico</ApplicationIcon>
     </PropertyGroup>
 
