@@ -219,7 +219,6 @@ namespace BioImager
                 stageTarget.AddZarrStageCapture(image);
                 Images.AddImage(image);
                 App.viewer = Viewer;
-                stageTarget.Refresh();
                 return;
             }
             var target = EnsureSharedViewer();
@@ -230,7 +229,6 @@ namespace BioImager
             tabControl.SelectedTab = captureViewerTab;
             App.viewer = target;
             target.SelectedIndex = target.Images.IndexOf(image);
-            target.Refresh();
         }
 
         internal void OpenViewerImageInTab(ImageView viewer, BioImage image)

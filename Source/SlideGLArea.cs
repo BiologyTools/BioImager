@@ -629,8 +629,9 @@ void main()
 
         private void EvictOldestTextures(int count)
         {
-            // Simple FIFO eviction — could be improved with LRU tracking
-            var toRemove = _textureCache.Take(count).ToList();
+            // Keep the tiles used by the current frame, including its low-resolution coverage.
+            var displayed = TilesToRender.Select(tile => tile.Index).ToHashSet();
+            var toRemove = _textureCache.OrderBy(entry => displayed.Contains(entry.Key)).Take(count).ToList();
             foreach (var kvp in toRemove)
             {
                 GL.DeleteTexture(kvp.Value);

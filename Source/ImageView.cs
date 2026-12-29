@@ -1139,11 +1139,23 @@ namespace BioImager
         {
             if (StageCanvasMode)
             {
-                if (Images.Count == 0) DisposeStageCanvas();
+                if (IsDisposed || Disposing) return;
+                if (InvokeRequired)
+                {
+                    BeginInvoke(new MethodInvoker(() => UpdateView(refreshImages, panOnly)));
+                    return;
+                }
+
                 UpdateStatus();
-                if (refreshImages) UpdateImages();
-                UpdateRenderSurfaceMode();
-                viewpanel.Invalidate();
+                // The live slide and capture previews can be present without an open image.
+                // Prune closed image resources without resetting the stage canvas.
+                if (refreshImages || Images.Count == 0)
+                    UpdateStageImages();
+                else
+                {
+                    UpdateRenderSurfaceMode();
+                    viewpanel.Invalidate();
+                }
                 return;
             }
             if (panOnly && SelectedImage != null && UsesSlideRenderer(SelectedImage))
