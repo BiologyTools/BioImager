@@ -65,51 +65,68 @@ public partial class TabsView
         if (images.Length == 0)
             return;
 
+        const string title = "Save Tab as OME-Zarr";
+        string stem = Path.GetFileNameWithoutExtension(images[0].Filename);
+        if (stem.EndsWith(".ome", StringComparison.OrdinalIgnoreCase))
+            stem = stem[..^4];
         using var dialog = new SaveFileDialog
         {
-            Title = "Save Tab as OME-Zarr",
+            Title = title,
             Filter = "OME-Zarr folders (*.ome.zarr)|*.ome.zarr",
             DefaultExt = "ome.zarr",
             AddExtension = true,
             SupportMultiDottedExtensions = true,
             OverwritePrompt = false,
-            FileName = Path.GetFileNameWithoutExtension(images[0].Filename)
+            FileName = stem + ".ome.zarr"
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;
 
-        string destination = Path.GetFullPath(dialog.FileName);
-        if (!destination.EndsWith(".ome.zarr", StringComparison.OrdinalIgnoreCase))
-        {
-            MessageBox.Show(this, "Choose an .ome.zarr folder name.", "Save Zarr",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-        if (Directory.Exists(destination) || File.Exists(destination))
-        {
-            MessageBox.Show(this, "The destination already exists. Choose a new OME-Zarr folder.", "Save Zarr",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-
-        string staging = Path.Combine(Path.GetDirectoryName(destination)!,
-            ".bioimager-save-" + Guid.NewGuid().ToString("N") + ".ome.zarr");
         saveZarrToolStripMenuItem.Enabled = false;
         StartProgress("Saving tab as OME-Zarr", "Saving");
         try
         {
-            if (images.Length == 1)
+            await SaveZarrTabAsync(images, dialog.FileName);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            StopProgress();
+            saveZarrToolStripMenuItem.Enabled = true;
+        }
+    }
+
+    internal static async Task SaveZarrTabAsync(IReadOnlyList<BioImage> images, string destination)
+    {
+        if (images.Count == 0)
+            throw new ArgumentException("The tab has no images to save.", nameof(images));
+
+        destination = Path.GetFullPath(destination);
+        if (!destination.EndsWith(".ome.zarr", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Choose an .ome.zarr folder name.");
+        if (Directory.Exists(destination) || File.Exists(destination))
+            throw new IOException("The destination already exists. Choose a new OME-Zarr folder.");
+
+        string staging = Path.Combine(Path.GetDirectoryName(destination)!,
+            ".bioimager-save-" + Guid.NewGuid().ToString("N") + ".ome.zarr");
+        try
+        {
+            if (images.Count == 1)
             {
                 await SaveZarrImageAsync(images[0], staging);
             }
             else
             {
                 Directory.CreateDirectory(staging);
-                for (int i = 0; i < images.Length; i++)
+                string[] series = new string[images.Count];
+                for (int i = 0; i < images.Count; i++)
                 {
-                    BioImage.Status = $"Saving image {i + 1} of {images.Length}";
-                    string child = Path.Combine(staging, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    await SaveZarrImageAsync(images[i], child);
+                    BioImage.Status = $"Saving image {i + 1} of {images.Count}";
+                    series[i] = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    await SaveZarrImageAsync(images[i], Path.Combine(staging, series[i]));
                 }
 
                 await File.WriteAllTextAsync(Path.Combine(staging, "zarr.json"),
@@ -138,8 +155,7 @@ public partial class TabsView
                             ome = new
                             {
                                 version = "0.5",
-                                series = Enumerable.Range(0, images.Length)
-                                    .Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray()
+                                series
                             }
                         }
                     }));
@@ -150,22 +166,10 @@ public partial class TabsView
                 throw new IOException("The destination was created during export. Choose a new OME-Zarr folder.");
             Directory.Move(staging, destination);
         }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, ex.Message, "Save Zarr", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
         finally
         {
-            try
-            {
-                if (Directory.Exists(staging))
-                    Directory.Delete(staging, recursive: true);
-            }
-            finally
-            {
-                StopProgress();
-                saveZarrToolStripMenuItem.Enabled = true;
-            }
+            if (Directory.Exists(staging))
+                Directory.Delete(staging, recursive: true);
         }
     }
 

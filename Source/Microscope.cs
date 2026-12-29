@@ -1275,10 +1275,12 @@ namespace BioImager
         }
 
         private static int cameraAcquisitionInProgress;
+        private static CameraCapturePreview? capturePreview;
 
         internal static bool HasDirectCamera => Properties.Settings.Default.PMicroscope
             || Properties.Settings.Default.SimulateCamera || Properties.Settings.Default.PycroManager;
         internal static bool IsCameraAcquiring => Volatile.Read(ref cameraAcquisitionInProgress) != 0;
+        internal static CameraCapturePreview? CapturePreview => Volatile.Read(ref capturePreview);
         private static double simulatedCameraExposureMilliseconds = 50;
         private static readonly object simulatedCameraSourceSync = new();
 
@@ -1478,10 +1480,31 @@ namespace BioImager
             }
         }
 
-        private static void BeginCameraAcquisition()
+        private static void BeginCameraAcquisition(bool preview = false)
         {
+            var display = preview && App.tabsView != null ? new CameraCapturePreview() : null;
             if (!TryBeginCameraOperation())
                 throw new InvalidOperationException("The camera is already acquiring an image.");
+            if (display != null)
+                Volatile.Write(ref capturePreview, display);
+        }
+
+        private static void EndPreviewAcquisition()
+        {
+            Volatile.Write(ref capturePreview, null);
+            Volatile.Write(ref cameraAcquisitionInProgress, 0);
+        }
+
+        private static void ReportCapturedFrame(BioImage frame, bool keepFields = false)
+        {
+            try
+            {
+                CapturePreview?.Add(frame, keepFields);
+            }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.WriteLine($"Could not display the captured frame: {error.Message}");
+            }
         }
 
         private static bool TryBeginCameraOperation() =>
@@ -1610,7 +1633,7 @@ namespace BioImager
                 throw new ArgumentException("Choose at least two calibrated objectives with decreasing fields of view.", nameof(selected));
             var camera = ReadCameraFrameSize() ?? throw new InvalidOperationException("Camera dimensions are unavailable.");
 
-            BeginCameraAcquisition();
+            BeginCameraAcquisition(preview: true);
             string? scratch = null;
             bool complete = false;
             try
@@ -1692,7 +1715,7 @@ namespace BioImager
             }
             finally
             {
-                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+                EndPreviewAcquisition();
                 if (scratch != null && (complete || cancellationToken.IsCancellationRequested) && Directory.Exists(scratch))
                     Directory.Delete(scratch, recursive: true);
             }
@@ -1746,7 +1769,7 @@ namespace BioImager
             int planeCount = GetStackPlaneCount(upperLimit, lowerLimit, interval);
             if (exposureMilliseconds is double requestedExposure)
                 ValidateCameraExposureMilliseconds(requestedExposure);
-            BeginCameraAcquisition();
+            BeginCameraAcquisition(preview: !synchronousCapture);
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1785,6 +1808,7 @@ namespace BioImager
                         var current = CameraFrameLayout.Read(frame);
                         frameLayout?.ValidateNext(current);
                         frameLayout ??= current;
+                        ReportCapturedFrame(frame);
                         return frame;
                     }
                     catch (Exception ex)
@@ -1811,7 +1835,7 @@ namespace BioImager
             }
             finally
             {
-                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+                EndPreviewAcquisition();
             }
         }
 
@@ -1855,7 +1879,7 @@ namespace BioImager
             int planes = zStack is { } bounds ? GetStackPlaneCount(bounds.UpperLimit, bounds.LowerLimit, bounds.Step) : 1;
             var series = new CameraSeries(planes, timepoints, zStack?.Step ?? 0, interval, exposureMilliseconds);
 
-            BeginCameraAcquisition();
+            BeginCameraAcquisition(preview: true);
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1947,6 +1971,7 @@ namespace BioImager
                         frameLayout?.ValidateNext(current);
                         frameLayout ??= current;
 
+                        ReportCapturedFrame(frame);
                         return frame;
                     }
                     catch (Exception ex)
@@ -1975,7 +2000,7 @@ namespace BioImager
             }
             finally
             {
-                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+                EndPreviewAcquisition();
             }
         }
 
@@ -2044,7 +2069,7 @@ namespace BioImager
                 throw new NotSupportedException("A slide scan requires Python Microscope, Micro-Manager or a simulated camera.");
             ValidateFieldSize(fieldSize);
 
-            BeginCameraAcquisition();
+            BeginCameraAcquisition(preview: true);
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2062,7 +2087,7 @@ namespace BioImager
             }
             finally
             {
-                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+                EndPreviewAcquisition();
             }
         }
 
@@ -2120,7 +2145,7 @@ namespace BioImager
             if (File.Exists(output) || Directory.Exists(output))
                 throw new IOException($"The output already exists: {output}");
 
-            BeginCameraAcquisition();
+            BeginCameraAcquisition(preview: true);
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2159,7 +2184,7 @@ namespace BioImager
             }
             finally
             {
-                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+                EndPreviewAcquisition();
             }
         }
 
@@ -2207,7 +2232,7 @@ namespace BioImager
             if (ReadCameraFrameSize() is { } camera && (camera.Width != plan.FrameWidth || camera.Height != plan.FrameHeight))
                 throw new InvalidOperationException("The current camera dimensions do not match the original scan.");
 
-            BeginCameraAcquisition();
+            BeginCameraAcquisition(preview: true);
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2219,7 +2244,7 @@ namespace BioImager
             }
             finally
             {
-                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+                EndPreviewAcquisition();
             }
         }
 
@@ -2342,6 +2367,7 @@ namespace BioImager
                     var position = frame.Volume.Location;
                     SetCameraCalibration(frame,
                         new RectangleD(position.X, position.Y, fieldSize.X, fieldSize.Y), frame.PhysicalSizeZ);
+                    ReportCapturedFrame(frame, keepFields: true);
                     return frame;
                 }
                 catch (Exception ex)
@@ -2412,7 +2438,7 @@ namespace BioImager
         {
             if (!HasDirectCamera)
                 throw new NotSupportedException("OME-Zarr capture requires Python Microscope, Micro-Manager or a simulated camera.");
-            BeginCameraAcquisition();
+            BeginCameraAcquisition(preview: !synchronousCapture);
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2429,14 +2455,19 @@ namespace BioImager
                 else
                 {
                     await CameraZarr.SaveSeriesAsync(output, new CameraSeries(1, 1, 0, TimeSpan.Zero), pyramidal,
-                        async _ => await CaptureCameraFrameAsync(frameName, cancellationToken), null, cancellationToken,
+                        async _ =>
+                        {
+                            var frame = await CaptureCameraFrameAsync(frameName, cancellationToken);
+                            ReportCapturedFrame(frame);
+                            return frame;
+                        }, null, cancellationToken,
                         levelCount: levelCount).ConfigureAwait(false);
                 }
                 return output;
             }
             finally
             {
-                Volatile.Write(ref cameraAcquisitionInProgress, 0);
+                EndPreviewAcquisition();
             }
         }
 

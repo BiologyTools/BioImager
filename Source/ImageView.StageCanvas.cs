@@ -40,6 +40,7 @@ namespace BioImager
                     if (liveCameraPreviewMenu != null)
                         liveCameraPreviewMenu.Available = false;
                     ClearLiveCameraPreview();
+                    ClearCapturedCameraPreview();
                 }
                 if (fitAllStageImagesMenu != null)
                     fitAllStageImagesMenu.Visible = value;
@@ -79,6 +80,7 @@ namespace BioImager
             timer.Tick += (_, _) =>
             {
                 if (!Visible || !viewpanel.IsHandleCreated) return;
+                UpdateCapturedCameraPreview();
                 if (!ShowStage)
                 {
                     UpdateLiveCameraPreview(default);
@@ -714,6 +716,8 @@ namespace BioImager
             }
             if (stageView.HasValue)
                 DrawLiveCameraPreview(graphics, imageAttributes);
+            if (ShowStage)
+                DrawCapturedCameraPreview(graphics, imageAttributes);
             graphics.PixelOffsetMode = pixelOffsetMode;
             using (var outline = new Drawing.Pen(Drawing.Color.Yellow, 2))
             {
@@ -1027,6 +1031,7 @@ namespace BioImager
 
         private void DisposeStageCanvas()
         {
+            ClearCapturedCameraPreview();
             ++stageRasterVersion;
             ++stageCziGeneration;
             ++stageTileGeneration;

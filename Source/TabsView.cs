@@ -12,6 +12,7 @@ using System.Threading;
 using System.Windows.Forms;
 using ZarrNET.Core;
 using ZarrNET.Core.Helpers;
+using ZarrNET.Core.OmeZarr.Metadata;
 using BioImage = BioLib.BioImage;
 using RotateFlipType = AForge.RotateFlipType;
 using ZCT = AForge.ZCT;
@@ -219,6 +220,7 @@ namespace BioImager
             tabControl.SelectedTab = captureViewerTab;
             App.viewer = target;
             target.SelectedIndex = target.Images.IndexOf(image);
+            target.Refresh();
         }
 
         internal void OpenViewerImageInTab(ImageView viewer, BioImage image)
@@ -2109,11 +2111,96 @@ namespace BioImager
 
         private async void zarrMenuItem_Click(object sender, EventArgs e)
         {
-            if (folderBrowserDialog.ShowDialog() != DialogResult.OK)
+            if (folderBrowserDialog.ShowDialog(this) != DialogResult.OK)
                 return;
-            var bio = await BioImage.OpenURL(folderBrowserDialog.SelectedPath, new ZCT(0, 0, 0), 0, 0, 256, 256);
-            App.tabsView.AddTab(bio);
+
+            zarrMenuItem.Enabled = false;
+            try
+            {
+                string path = folderBrowserDialog.SelectedPath;
+                string[]? series = await GetLocalZarrSeriesPathsAsync(path);
+                if (series == null)
+                {
+                    AddTab(await OpenZarrImageAsync(path));
+                    return;
+                }
+
+                foreach (TabPage page in tabControl.TabPages)
+                {
+                    if (page == captureViewerTab || page.Controls.Count == 0 || page.Controls[0] is not ImageView view ||
+                        !series.SequenceEqual(view.Images.Select(image => image.SourceFile), StringComparer.OrdinalIgnoreCase))
+                        continue;
+                    tabControl.SelectedTab = page;
+                    return;
+                }
+
+                string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
+                var images = new List<BioImage>(series.Length);
+                try
+                {
+                    foreach (string imagePath in series)
+                    {
+                        BioImage image = await OpenZarrImageAsync(imagePath);
+                        images.Add(image);
+                        string? imageName = image.imagef?.Multiscales.FirstOrDefault()?.Name;
+                        image.Filename = string.IsNullOrWhiteSpace(imageName) ? $"{name} - Image {images.Count}" : imageName;
+                    }
+                }
+                catch
+                {
+                    foreach (BioImage image in images)
+                        image.Dispose();
+                    throw;
+                }
+
+                if (IsDisposed || Disposing)
+                {
+                    foreach (BioImage image in images)
+                        image.Dispose();
+                    return;
+                }
+                AddTabCore(images[0]);
+                tabControl.SelectedTab!.Text = name;
+                ImageView viewer = Viewer;
+                foreach (BioImage image in images.Skip(1))
+                    viewer.AddImage(image);
+                viewer.SelectedIndex = 0;
+                viewer.GoToImage(0);
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(this, error.Message, "Could not open OME-Zarr",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                zarrMenuItem.Enabled = true;
+            }
         }
+
+        internal static async Task<string[]?> GetLocalZarrSeriesPathsAsync(string path)
+        {
+            await using var reader = await OmeZarrReader.OpenAsync(path);
+            if (reader.RootNodeType != OmeAttributesParser.OmeNodeType.Bioformats2RawCollection)
+                return null;
+
+            var series = await reader.AsBioformats2RawCollection().DiscoverSeriesPathsAsync();
+            if (series.Count == 0)
+                throw new InvalidDataException("The OME-Zarr collection has no images.");
+
+            string[] paths = new string[series.Count];
+            for (int i = 0; i < paths.Length; i++)
+            {
+                string[] parts = series[i].Split('/');
+                if (parts.Any(part => part is "" or "." or ".." || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+                    throw new InvalidDataException($"Invalid OME-Zarr image path '{series[i]}'.");
+                paths[i] = Path.Combine(path, Path.Combine(parts));
+            }
+            return paths;
+        }
+
+        private static Task<BioImage> OpenZarrImageAsync(string path) =>
+            BioImage.OpenURL(path, new ZCT(0, 0, 0), 0, 0, 256, 256);
 
         private async void uriMenuItem_Click(object sender, EventArgs e)
         {
@@ -2123,7 +2210,7 @@ namespace BioImager
             try
             {
                 string source = OmeZarrUriResolver.Resolve(dialog.Url);
-                var bio = await BioImage.OpenURL(source, new ZCT(0, 0, 0), 0, 0, 256, 256);
+                var bio = await OpenZarrImageAsync(source);
                 App.tabsView.AddTab(bio);
             }
             catch (Exception error)

@@ -15,6 +15,8 @@ namespace BioImager
         private Drawing.Bitmap? liveCameraFrame;
         private bool readingLiveCameraFrame;
         private long retryLiveCameraAfter;
+        private CameraCapturePreview.Frame[] capturedFrames = [];
+        private readonly Dictionary<CameraCapturePreview.Frame, Drawing.Bitmap> capturedFrameRasters = new();
 
         private void InitializeLiveCameraPreview()
         {
@@ -34,7 +36,11 @@ namespace BioImager
             };
             contextMenuStrip.Items.Insert(contextMenuStrip.Items.IndexOf(goToStageToolStripMenuItem) + 1,
                 liveCameraPreviewMenu);
-            Disposed += (_, _) => ClearLiveCameraPreview();
+            Disposed += (_, _) =>
+            {
+                ClearLiveCameraPreview();
+                ClearCapturedCameraPreview();
+            };
         }
 
         private void UpdateLiveCameraPreview(RectangleD field)
@@ -60,23 +66,81 @@ namespace BioImager
 
                 requestedLiveCameraField = request;
                 retryLiveCameraAfter = 0;
-                InitializeEmptyStageViewport(field);
-                var center = new PointD(field.X + field.W / 2, field.Y + field.H / 2);
-                RectangleD viewport = StageViewport();
-                bool clipsHorizontally = field.W <= viewport.W && (field.X < viewport.X ||
-                    field.X + field.W > viewport.X + viewport.W);
-                bool clipsVertically = field.H <= viewport.H && (field.Y < viewport.Y ||
-                    field.Y + field.H > viewport.Y + viewport.H);
-                if (stageViewportInitialized && (clipsHorizontally || clipsVertically || !viewport.IntersectsWith(center)))
-                {
-                    stageCenter = center;
-                    viewpanel.Invalidate();
-                }
+                FollowCameraField(field);
             }
 
             if (!readingLiveCameraFrame &&
                 displayedLiveCameraField != request && Environment.TickCount64 >= retryLiveCameraAfter)
                 _ = ReadLiveCameraFrameAsync(request);
+        }
+
+        private void FollowCameraField(RectangleD field)
+        {
+            InitializeEmptyStageViewport(field);
+            var center = new PointD(field.X + field.W / 2, field.Y + field.H / 2);
+            RectangleD viewport = StageViewport();
+            bool clipsHorizontally = field.W <= viewport.W && (field.X < viewport.X ||
+                field.X + field.W > viewport.X + viewport.W);
+            bool clipsVertically = field.H <= viewport.H && (field.Y < viewport.Y ||
+                field.Y + field.H > viewport.Y + viewport.H);
+            if (stageViewportInitialized && (clipsHorizontally || clipsVertically || !viewport.IntersectsWith(center)))
+            {
+                stageCenter = center;
+                viewpanel.Invalidate();
+            }
+        }
+
+        private void UpdateCapturedCameraPreview()
+        {
+            var preview = ShowStage ? Microscope.CapturePreview : null;
+            if (preview == null)
+            {
+                ClearCapturedCameraPreview();
+                return;
+            }
+            if (preview.GetFramesSince(capturedFrames.LastOrDefault()) is not { } frames)
+                return;
+
+            var retained = frames.ToHashSet();
+            foreach (var frame in capturedFrameRasters.Keys.Where(frame => !retained.Contains(frame)).ToArray())
+            {
+                capturedFrameRasters[frame].Dispose();
+                capturedFrameRasters.Remove(frame);
+            }
+            capturedFrames = frames;
+            if (frames.LastOrDefault() is { } latest && ValidStageView(latest.Bounds))
+                FollowCameraField(latest.Bounds);
+            viewpanel.Invalidate();
+        }
+
+        private void DrawCapturedCameraPreview(Drawing.Graphics graphics, ImageAttributes attributes)
+        {
+            foreach (var frame in capturedFrames)
+            {
+                if (!ValidStageView(frame.Bounds))
+                    continue;
+                Drawing.RectangleF destination = StageScreenRect(frame.Bounds, alignToPixels: true);
+                if (destination.Width <= 0 || destination.Height <= 0 || !destination.IntersectsWith(viewpanel.ClientRectangle))
+                    continue;
+                if (!capturedFrameRasters.TryGetValue(frame, out Drawing.Bitmap? bitmap))
+                {
+                    bitmap = StageTileBitmap(frame.Pixels, frame.Width, frame.Height, frame.Width, frame.Height, rgba: false);
+                    capturedFrameRasters.Add(frame, bitmap);
+                }
+                DrawStageRaster(graphics, bitmap, destination, attributes, smooth: true);
+            }
+        }
+
+        private void ClearCapturedCameraPreview()
+        {
+            if (capturedFrames.Length == 0)
+                return;
+            capturedFrames = [];
+            foreach (Drawing.Bitmap bitmap in capturedFrameRasters.Values)
+                bitmap.Dispose();
+            capturedFrameRasters.Clear();
+            if (!IsDisposed && !Disposing && viewpanel.IsHandleCreated)
+                viewpanel.Invalidate();
         }
 
         private async Task ReadLiveCameraFrameAsync(LiveCameraField request)

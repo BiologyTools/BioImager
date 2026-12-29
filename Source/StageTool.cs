@@ -365,7 +365,7 @@ namespace BioImager
                 if (Microscope.TakeImageZarrSynchronously(pyramidal: pyramidal) is { } path)
                 {
                     RecordSavedCapture(path);
-                    PresentSavedShortcut(owner, path);
+                    PresentSavedShortcut(owner, path, singleImage: true);
                 }
             }
             else if (Microscope.TakeImage(true, true, null, pyramidal) is { } image)
@@ -416,11 +416,19 @@ namespace BioImager
         }
 
         private static void PresentSavedShortcut(Form? owner, string path, long? uncompressedBytes = null,
-            CameraStackInterruptedException? interruption = null)
+            CameraStackInterruptedException? interruption = null, bool singleImage = false)
         {
+            if (singleImage && App.tabsView is { IsHandleCreated: true, IsDisposed: false, Disposing: false } tabs)
+            {
+                if (tabs.InvokeRequired)
+                    tabs.BeginInvoke((MethodInvoker)(() => PresentSavedShortcut(tabs, path, singleImage: true)));
+                else
+                    _ = OpenSavedCaptureInViewerAsync(tabs, path, 0, true);
+                return;
+            }
             if (owner is { IsHandleCreated: true, IsDisposed: false, Disposing: false } && owner.InvokeRequired)
             {
-                owner.BeginInvoke((MethodInvoker)(() => PresentSavedShortcut(owner, path, uncompressedBytes, interruption)));
+                owner.BeginInvoke((MethodInvoker)(() => PresentSavedShortcut(owner, path, uncompressedBytes, interruption, singleImage)));
                 return;
             }
 
@@ -940,6 +948,12 @@ namespace BioImager
             if (acquisitionClock != null)
                 ShowAcquisitionStatus("Opening saved capture…");
             RecordSavedCapture(path);
+            await OpenSavedCaptureInViewerAsync(this, path, z, zarr, tileTiff, newTab);
+        }
+
+        private static async Task OpenSavedCaptureInViewerAsync(Form owner, string path, int z, bool zarr,
+            bool tileTiff = true, bool newTab = false)
+        {
             try
             {
                 var image = zarr
@@ -947,15 +961,18 @@ namespace BioImager
                     : await BioImage.OpenFile(path, 0, false, false, tileTiff, 0, 0, 256, 256);
                 if (image == null)
                     throw new IOException("The reader did not return an image.");
-                if (App.tabsView is { } tabs)
+                if (App.tabsView is { IsDisposed: false, Disposing: false } tabs)
                     tabs.AddCapturedImage(image, newTab);
+                else if (owner.IsDisposed || owner.Disposing)
+                    image.Dispose();
                 else
                     Images.AddImage(image);
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, $"Saved to {path}{Environment.NewLine}{Environment.NewLine}{ex.Message}",
-                    "Acquisition Preview", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (!owner.IsDisposed && !owner.Disposing)
+                    MessageBox.Show(owner, $"Saved to {path}{Environment.NewLine}{Environment.NewLine}{ex.Message}",
+                        "Acquisition Preview", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
         /// If the dockBox checkbox is checked, then we set the window location based on the imaging app

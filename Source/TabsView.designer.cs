@@ -450,7 +450,7 @@ namespace BioImager
             // 
             // fileToolStripMenuItem
             // 
-            fileToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { openToolStripMenuItem, uriMenuItem, openRecentToolStripMenuItem, openOMEToolStripMenuItem, openOMESeriesToolStripMenuItem, openQuPathProjectToolStripMenuItem, zarrMenuItem, openSeriesToolStripMenuItem, sepToolStripMenuItem1, addImagesToTabToolStripMenuItem, addImagesOMEToolStripMenuItem, sepToolStripMenuItem2, saveToolStripMenuItem, saveOMEToolStripMenuItem, saveTabToolStripMenuItem, saveTabTiffToolStripMenuItem, saveSeriesToolStripMenuItem, saveQuPathProjectToolStripMenuItem, savePyramidalToolStripMenuItem, saveZarrToolStripMenuItem, saveNumPyToolStripMenuItem, sepToolStripMenuItem3, imagesToStackToolStripMenuItem, newTabViewToolStripMenuItem, clearRecentToolStripMenuItem });
+            fileToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { openToolStripMenuItem, uriMenuItem, openRecentToolStripMenuItem, openOMEToolStripMenuItem, openOMESeriesToolStripMenuItem, openQuPathProjectToolStripMenuItem, zarrMenuItem, openSeriesToolStripMenuItem, sepToolStripMenuItem1, addImagesToTabToolStripMenuItem, addImagesOMEToolStripMenuItem, sepToolStripMenuItem2, saveToolStripMenuItem, saveOMEToolStripMenuItem, saveTabToolStripMenuItem, saveTabTiffToolStripMenuItem, saveZarrToolStripMenuItem, saveSeriesToolStripMenuItem, saveQuPathProjectToolStripMenuItem, savePyramidalToolStripMenuItem, saveNumPyToolStripMenuItem, sepToolStripMenuItem3, imagesToStackToolStripMenuItem, newTabViewToolStripMenuItem, clearRecentToolStripMenuItem });
             fileToolStripMenuItem.Name = "fileToolStripMenuItem";
             fileToolStripMenuItem.Size = new Size(37, 20);
             fileToolStripMenuItem.Text = "File";
@@ -588,7 +588,7 @@ namespace BioImager
             // 
             saveZarrToolStripMenuItem.Name = "saveZarrToolStripMenuItem";
             saveZarrToolStripMenuItem.Size = new Size(210, 22);
-            saveZarrToolStripMenuItem.Text = "Save Zarr";
+            saveZarrToolStripMenuItem.Text = "Save Tab as OME-Zarr…";
             saveZarrToolStripMenuItem.Click += saveZarrToolStripMenuItem_Click;
             // 
             // saveNumPyToolStripMenuItem
